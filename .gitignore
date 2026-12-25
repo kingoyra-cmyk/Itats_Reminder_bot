@@ -17,3 +17,20 @@ bot_database.db
 edge_login_profile/
 edge_teman_profile/
 edge_temp/
+
+.vercel/
+.env.*
+!.env.example
+
+alpha/data/
+alpha/node_modules/
+
+# Private notes, local sessions, backups and generated packages
+/pw/
+*.zip
+*.db-*
+*.sqlite*
+*.session
+node_modules/
+/data/
+/Dashboard-Demo.html

@@ -1,0 +1,14 @@
+FROM node:24-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY requirements.txt requirements-worker.txt ./
+RUN python3 -m venv /opt/worker && /opt/worker/bin/pip install --no-cache-dir -r requirements-worker.txt
+COPY alpha/package*.json ./alpha/
+RUN npm ci --prefix alpha --ignore-scripts --omit=dev && node --version
+COPY alpha/bridge.mjs alpha/AI_Reminder.py ./alpha/
+COPY alpha/v2/ ./alpha/v2/
+COPY admin_panel.html admin_panel.py run_baileys.py whatsapp.py itats_service.py ./
+RUN mkdir -p alpha/data && chown node:node alpha/data && chmod 700 alpha/data
+USER node
+RUN node alpha/bridge.mjs --check
+ENTRYPOINT ["/opt/worker/bin/python","-u","run_baileys.py"]

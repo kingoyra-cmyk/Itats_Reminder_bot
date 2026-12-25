@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
+<title>ITATS Reminder — Bot Telegram</title>
+<meta name="description" content="Cek tugas dan dapatkan pengingat presensi Classroom ITATS lewat Telegram.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8'/%3E%3Cpath fill='white' d='M5 23Q8 19 8 13A8 8 0 0 1 24 13Q24 19 27 23ZM13 25A3 3 0 0 0 19 25Z'/%3E%3C/svg%3E">
+<style>
+*{box-sizing:border-box}
+body{background:#000;color:#fff;font-family:"Helvetica Neue",Arial,sans-serif;margin:0;color-scheme:dark}
+main{min-height:100vh;min-height:100svh;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:28px 12px;text-align:center}
+canvas{width:min(92vw,52svh,510px);aspect-ratio:1;display:block;touch-action:pan-y}
+h1{font-size:clamp(30px,min(11.3vw,10.4svh),100px);letter-spacing:-.065em;margin:clamp(16px,5vh,56px) 0 0;line-height:1.08;font-weight:700}
+h1 span:hover{-webkit-text-stroke:1px white;color:black}
+p{margin:15px 0 0;color:#a6a6ab;font-size:clamp(15px,2.1vh,19px);line-height:1.55;max-width:90%}
+a{color:inherit;text-decoration:none}
+.primary{display:inline-flex;align-items:center;justify-content:center;gap:11px;font-weight:600;font-size:16px;background:#fff;color:#080809;padding:15px 25px;border-radius:12px;margin:clamp(22px,4.4vh,48px) 0 17px;transition:transform .2s,background .2s}
+.primary:hover{transform:translateY(-3px);background:#d7efff}
+.primary:active{transform:scale(.97)}
+.links{display:flex;align-items:center;gap:13px;font-size:14px;color:#a3a3a8}
+.links a,button{padding:9px 0}
+.links a:hover,button:hover{color:white;text-decoration:underline;text-underline-offset:4px}
+button{font:inherit;background:none;border:0;color:inherit;cursor:pointer}
+dialog{background:#101011;color:#f5f5f5;border:1px solid #333;border-radius:20px;padding:30px;width:min(430px,92vw);line-height:1.55}
+dialog::backdrop{background:#000b;backdrop-filter:blur(8px)}
+h2{margin:0 0 18px;letter-spacing:-.04em}
+ol{padding-left:22px;color:#ccc}
+li{padding-left:5px;margin:12px 0}
+code{color:#fff;background:#29292b;border-radius:5px;padding:3px 5px}
+dialog button{float:right;font-size:25px;line-height:1;padding:4px 8px}
+dialog .primary{margin:8px 0 0;width:100%}
+@media(max-width:540px){p{max-width:305px}canvas{width:min(94vw,46svh)}}
+@media(prefers-reduced-motion:reduce){.primary{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<canvas aria-hidden="true"></canvas>
+<h1>ITATS Reminder</h1>
+<p>Pengingat tugas dan presensi Classroom ITATS di Telegram.</p>
+<a class="primary" href="https://t.me/ItatsReminder_Bot" target="_blank" rel="noopener noreferrer">
+<svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.8 2.7 2.1 10.3c-1.5.6-1.5 1.5-.3 1.9l5.1 1.6 11.8-7.4c.6-.4 1-.1.5.4l-9.5 8.6-.4 5c.6 0 .9-.3 1.2-.6l2.5-2.4 5.2 3.8c1 .6 1.7.3 2-.9l3-15.9c.3-1.4-.4-2.1-1.4-1.7Z"/></svg>
+Buka Telegram</a>
+<div class="links"><a href="https://t.me/ItatsReminder_Bot?start=personal" target="_blank" rel="noopener noreferrer">Beda kelas?</a><span aria-hidden="true">·</span><a href="https://t.me/ItatsReminder_Bot" target="_blank" rel="noopener noreferrer">@ItatsReminder_Bot</a><span aria-hidden="true">·</span><button onclick="document.querySelector('dialog').showModal()">Cara pakai</button></div>
+</main>
+<dialog aria-labelledby="guide">
+<form method="dialog"><button aria-label="Tutup">×</button></form>
+<h2 id="guide">Cara pakai</h2>
+<ol><li>Buka bot di Telegram dan tekan <strong>Start</strong> atau kirim <code>/start</code>.</li>
+<li>Jika berbeda kelas, pilih <strong>Beda kelas?</strong> atau kirim <code>/hubungkan</code>. Koneksi pribadi menunggu dukungan login resmi ITATS. Jangan kirim cookie atau password.</li>
+<li>Kirim <code>/cek</code> untuk melihat jumlah tugas dan presensi saat sesi Classroom aktif.</li>
+<li>Coba <code>/fuzzy 3 6</code> untuk simulasi urgensi 3 tugas dengan sisa waktu 6 jam.</li>
+<li>Kirim <code>/pause</code> untuk menjeda pengingat dan <code>/resume</code> untuk mengaktifkannya lagi.</li></ol>
+<a class="primary" href="https://t.me/ItatsReminder_Bot" target="_blank" rel="noopener noreferrer">Buka Telegram ↗</a>
+</dialog>
+<script>
+const title=document.querySelector('h1');
+title.setAttribute('aria-label',title.textContent);
+title.replaceChildren(...Array.from(title.textContent,c=>{const s=document.createElement('span');s.textContent=c;return s}));
+const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d');
+const motion=matchMedia('(prefers-reduced-motion: reduce)');
+const points=[],tau=Math.PI*2;
+function ring(radius,y,step=5,light=1){
+ const count=Math.max(1,Math.round(tau*radius/step));
+ for(let i=0;i<count;i++){
+  const a=tau*i/count;
+  points.push([radius*Math.cos(a),y,radius*Math.sin(a),light]);
+ }
+}
+function sphere(r,y){
+ for(let t=0;t<Math.PI;t+=4/r)ring(r*Math.sin(t),y-r*Math.cos(t),4);
+}
+sphere(18,-140);
+for(let i=1;i<=32;i++){
+ const a=i*Math.PI/64;
+ ring(100*Math.sin(a),-32-101*Math.cos(a));
+}
+for(let i=1;i<=24;i++){
+ const t=i/24;
+ ring(100+6*t+36*t**4,-32+115*t);
+}
+for(let i=0;i<12;i++){
+ const a=-.8+i*.36;
+ ring(133+13*Math.cos(a),93+13*Math.sin(a),4);
+}
+sphere(34,116);
+let aim=0,tilt=0,last=-100,frame;
+function render(ms){
+ if(ms-last<32&&!motion.matches){frame=requestAnimationFrame(render);return}
+ last=ms;
+ const t=motion.matches?0:ms*.001;
+ tilt+=(aim-tilt)*.14;
+ const angle=-.19+.075*Math.sin(2*t)+tilt, pitch=.18+.075*Math.sin(t);
+ const cp=Math.cos(pitch),sp=Math.sin(pitch),spin=.18*t;
+ const cs=Math.cos(spin),ss=Math.sin(spin);
+ const scale=canvas.width/380;
+ ctx.setTransform(scale,0,0,scale,canvas.width/2,canvas.width/2);
+ ctx.clearRect(-190,-190,380,380);
+ ctx.rotate(angle);ctx.fillStyle='white';
+ for(const [x,y,z,l] of points){
+  const X=x*cs-z*ss,Z=z*cs+x*ss,Y=y*cp-Z*sp,depth=y*sp+Z*cp;
+  const size=depth>0?2.4:1.75;
+  ctx.globalAlpha=l*(depth>0?.87+.12*Math.cos(X*.025+t):.28);
+  ctx.fillRect(X-size/2,Y-size/2,size,size);
+ }
+ if(!motion.matches)frame=requestAnimationFrame(render);
+}
+function resize(){
+ cancelAnimationFrame(frame);
+ canvas.width=canvas.height=Math.round(canvas.clientWidth*Math.min(devicePixelRatio,3));
+ last=-100;render(0);
+}
+canvas.onpointermove=e=>{if(!motion.matches)aim=(e.offsetX/canvas.clientWidth-.5)*.72};
+canvas.onpointerleave=()=>aim=0;
+motion.onchange=resize;
+window.addEventListener('resize',resize);resize();
+</script>
+</body>
+</html>

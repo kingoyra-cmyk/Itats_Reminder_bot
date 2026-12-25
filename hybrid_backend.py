@@ -1,0 +1,413 @@
+"""Vercel entry point factory. The WA host gets a relay secret only."""
+import os, sys, time, re, secrets, hmac, json
+from pathlib import Path
+from contextlib import closing
+import requests
+from flask import request, abort, jsonify, g
+from admin_panel import create_app
+from telegram_view import format_telegram
+import classroom_device
+
+sys.path.insert(0,str(Path(__file__).resolve().parent/"alpha"))
+from v2.core import Bot
+from whatsapp import fetch
+
+
+def connect_pg():
+    import psycopg
+    from psycopg.rows import tuple_row
+
+    def rows(cursor):
+        if not cursor.description:
+            return tuple_row(cursor)
+        names=[c.name for c in cursor.description]
+        class Row(tuple):
+            def keys(self):
+                return names
+            def __getitem__(self,key):
+                return super().__getitem__(names.index(key) if isinstance(key,str) else key)
+        return Row
+
+    class PG:
+        def __init__(self):
+            self.conn=psycopg.connect(os.environ["V2_DATABASE_URL"],sslmode="require",
+                prepare_threshold=None,connect_timeout=8,row_factory=rows,autocommit=True)
+            self.stack=[]
+        def __enter__(self):
+            tx=self.conn.transaction()
+            tx.__enter__()
+            self.stack.append(tx)
+            if len(self.stack)==1:
+                self.conn.execute("SET LOCAL search_path TO itats_v2")
+                self.conn.execute("SET LOCAL lock_timeout TO '5s'")
+                self.conn.execute("SELECT pg_advisory_xact_lock(23981012)")
+            return self
+        def __exit__(self,*exc):
+            return self.stack.pop().__exit__(*exc)
+        def execute(self,sql,params=()):
+            if not self.stack:
+                with self:
+                    return self.execute(sql,params)
+            if params:
+                sql=sql.replace("%","%%").replace("?","%s")
+                return self.conn.execute(sql,params)
+            return self.conn.execute(sql)
+        def close(self):
+            self.conn.close()
+    return PG()
+
+
+def make_app(connect=connect_pg, config=None):
+    env=os.environ if config is None else config
+    keys=["ADMIN_PASSWORD","PANEL_SECRET","WA_RELAY_SECRET","WEBHOOK_SECRET","CRON_SECRET","REMINDER_KEY"]
+    issues={}
+    for k in keys:
+        if not env.get(k):
+            issues[k]="missing"
+        elif len(env[k])<32:
+            issues[k]="under 32 characters"
+        elif any(env[k]==env.get(other) for other in keys if other!=k):
+            issues[k]="duplicate"
+    if issues:
+        details=", ".join(f"{key} ({reason})" for key,reason in issues.items())
+        if "ADMIN_PASSWORD" in issues or "PANEL_SECRET" in issues:
+            raise RuntimeError("Invalid configuration: "+details)
+    app=create_app(None,password=env["ADMIN_PASSWORD"],connect=connect)
+    app.config["LOCAL_CLASSROOM"]=True
+    classroom_device.install(app,connect,lambda db: Bot(db,env["REMINDER_KEY"].encode(),env["ADMIN_TG"]))
+    app.config.update(SECRET_KEY=env["PANEL_SECRET"],SESSION_COOKIE_SECURE=True,
+                      TRUSTED_HOSTS=[env["V2_HOST"]],MAX_CONTENT_LENGTH=131072)
+    # Scheduled calls can target the immutable Vercel deployment URL.
+    # Keep the public admin routes restricted to the stable hostname.
+    deployment=env.get("VERCEL_URL")
+    if deployment and deployment!=env["V2_HOST"]:
+        original=app.wsgi_app
+        def scheduled_host(environ,start_response):
+            if (environ.get("PATH_INFO")=="/hooks/monitor" and
+                    environ.get("HTTP_HOST")==deployment):
+                environ=dict(environ,HTTP_HOST=env["V2_HOST"])
+            return original(environ,start_response)
+        app.wsgi_app=scheduled_host
+
+    if issues:
+        app.logger.error("Hooks disabled: %s",details)
+
+    def guard(name):
+        if issues:
+            abort(503)
+        header="X-Telegram-Bot-Api-Secret-Token" if name=="WEBHOOK_SECRET" else "Authorization"
+        expected=("" if name=="WEBHOOK_SECRET" else "Bearer ")+env[name]
+        if not hmac.compare_digest(request.headers.get(header,"").encode(),expected.encode()):
+            abort(403)
+        if not env.get("ADMIN_TG") or not env.get("TG_TOKEN"):
+            abort(503)
+
+    @app.post("/api/telegram/setup")
+    def setup_telegram():
+        # The panel's session and X-Admin checks apply to all /api/ POSTs.
+        token=env.get("TG_TOKEN","")
+        if issues or not env.get("ADMIN_TG","").isdigit() or not re.fullmatch(r"\d+:[\w-]{30,}",token):
+            return jsonify(message="Periksa konfigurasi Telegram di Vercel.")
+        if token.split(":")[0]==env.get("LEGACY_BOT_ID"):
+            return jsonify(message="Token bot lama terdeteksi. Webhook tidak diubah.")
+        def call(method,**data):
+            try:
+                response=requests.post("https://api.telegram.org/bot"+token+"/"+method,
+                                       json=data,timeout=8,allow_redirects=False)
+                if response.status_code==200:
+                    result=response.json()
+                    if result.get("ok"):
+                        return result["result"]
+            except (requests.RequestException,ValueError,KeyError,AttributeError):
+                pass
+            raise ConnectionError(method)
+        target="https://"+env["V2_HOST"]+"/hooks/telegram"
+        try:
+            bot=call("getMe")
+            if not bot.get("is_bot") or str(bot["id"])==env.get("LEGACY_BOT_ID"):
+                return jsonify(message="Identitas bot tidak sesuai. Webhook tidak diubah.")
+            current=call("getWebhookInfo")["url"]
+            if current and current!=target:
+                return jsonify(message="Bot sudah terhubung ke alamat lain. Webhook tidak diubah.")
+            call("setWebhook",url=target,secret_token=env["WEBHOOK_SECRET"],
+                 allowed_updates=["message","callback_query"],drop_pending_updates=False)
+            info=call("getWebhookInfo")
+            if info["url"]!=target or "callback_query" not in info.get("allowed_updates",[]):
+                return jsonify(message="Alamat webhook belum terverifikasi.")
+            return jsonify(message="Webhook aktif untuk @"+bot["username"])
+        except ConnectionError as exc:
+            return jsonify(message="Telegram gagal merespons "+str(exc)+". Periksa token dan jaringan.")
+
+    def pulse(db,name,value):
+        db.execute("INSERT INTO admin_config VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+                   (name,str(value)))
+
+    def tg_request(method,payload):
+        try:
+            res=requests.post("https://api.telegram.org/bot"+env["TG_TOKEN"]+"/"+method,
+                              json=payload,timeout=6,allow_redirects=False)
+            if res.status_code==200 and res.json().get("ok"):
+                return
+        except (requests.RequestException,ValueError):
+            pass
+        raise ConnectionError("Telegram gagal")
+
+    def origin(db,addr):
+        row=db.execute("SELECT value FROM admin_config WHERE name=?",("main:"+str(addr),)).fetchone()
+        return row[0] if row else None
+
+    def reply(addr,text,*,formatted=False,buttons=None,main=False):
+        payload={"chat_id":addr,"text":text}
+        if formatted:
+            payload["parse_mode"]="HTML"
+        if buttons:
+            payload["reply_markup"]={"inline_keyboard":buttons}
+        if main:
+            try:
+                r=requests.post("https://itats-reminder.vercel.app/api/bridge",json=payload,
+                    headers={"Authorization":"Bearer "+env["ITATS_BRIDGE_SECRET"]},timeout=12,allow_redirects=False)
+                if r.status_code==200 and r.json().get("ok"):
+                    return
+            except (requests.RequestException,ValueError):
+                pass
+            raise ConnectionError("Bot utama tidak tersedia")
+        elif hasattr(g,"out") and str(addr)==g.owner:
+            g.out.append(payload)
+        else:
+            tg_request("sendMessage",payload)
+
+    def link_button(db,addr,answer):
+        row=db.execute("""SELECT l.code,c.value FROM links l JOIN users u ON u.id=l.u
+            JOIN admin_config c ON c.name='wa_bot_phone'
+            WHERE u.tg=? AND u.wa IS NULL AND l.wa IS NULL AND l.until>?""",
+            (addr,time.time())).fetchone()
+        if not row or not answer.endswith("/taut "+row[0]) or not re.fullmatch(r"[1-9]\d{7,14}",row[1]):
+            return False
+        url=f"https://wa.me/{row[1]}?text=%2Ftaut%20{row[0]}"
+        reply(addr,"📱 <b>Hubungkan WhatsApp</b>\n\nTekan tombol di bawah, lalu kirim pesan yang sudah terisi. "
+              "Kembali ke Telegram untuk konfirmasi.\n\n⏳ Tautan berlaku 5 menit. Jangan diteruskan.",
+              formatted=True,buttons=[[dict(text="🟢 Hubungkan WhatsApp",url=url)]])
+        return True
+
+    def request_confirmation(db,jid,answer):
+        match=re.fullmatch(r"Konfirmasi nomor ini di Telegram dengan /konfirmasiwa ([a-f0-9]{16})",answer or "")
+        if not match:
+            return answer
+        code=match[1]
+        owner=db.execute("""SELECT u.tg FROM links l JOIN users u ON u.id=l.u
+            WHERE l.code=? AND l.wa=? AND l.until>? AND u.wa IS NULL""",(code,jid,time.time())).fetchone()
+        if not owner:
+            return "Tautan tidak berlaku. Mulai lagi lewat /hubungkanwa di Telegram."
+        check=f"{int(code[:6],16)%10000:04d}"
+        try:
+            reply(owner[0],f"📱 <b>Konfirmasi WhatsApp</b>\n\nAngka pencocokan: <b>{check}</b>\n"
+                  "Tekan Konfirmasi hanya jika angkanya sama dengan balasan bot di WhatsApp kamu.",
+                  formatted=True,main=bool(origin(db,owner[0])),buttons=[[dict(text="✅ Konfirmasi",callback_data="wa:yes:"+code),
+                                            dict(text="Batalkan",callback_data="wa:no:"+code)]])
+        except ConnectionError:
+            return answer
+        return f"Angka pencocokan: *{check}*\nKembali ke Telegram dan tekan *Konfirmasi* jika angkanya sama."
+
+    def confirm_callback(cb):
+        msg=cb.get("message",{})
+        chat=msg.get("chat",{})
+        match=re.fullmatch(r"wa:(yes|no):([a-f0-9]{16})",cb.get("data",""))
+        if not match or chat.get("type")!="private" or not chat.get("id") or chat["id"]!=cb.get("from",{}).get("id"):
+            return "ok"
+        addr=str(chat["id"])
+        code=match[2]
+        with closing(connect()) as db, db:
+            if match[1]=="no":
+                ok=db.execute("""DELETE FROM links WHERE code=? AND u=(SELECT id FROM users WHERE tg=?)
+                    AND wa IS NOT NULL AND until>?""",(code,addr,time.time())).rowcount
+                result="Penautan dibatalkan." if ok else None
+            else:
+                bot=Bot(db,env["REMINDER_KEY"].encode(),env["ADMIN_TG"])
+                success=bot.command("tg",addr,"/konfirmasiwa "+code)=="WhatsApp terhubung."
+                result="✅ WhatsApp berhasil terhubung!\n📱 Kanal tertaut: Telegram & WhatsApp." if success else None
+        try:
+            tg_request("answerCallbackQuery",dict(callback_query_id=cb["id"],
+                text="Selesai" if result else "Tautan sudah dipakai atau kedaluwarsa. Cek /status."))
+        except ConnectionError:
+            pass
+        if result:
+            try:
+                tg_request("editMessageText",dict(chat_id=addr,message_id=msg["message_id"],text=result,
+                           reply_markup={"inline_keyboard":[]}))
+            except ConnectionError:
+                reply(addr,result)
+        return "ok"
+
+    def command(db,ch,addr,text,mid):
+        now=time.time()
+        bot=Bot(db,env["REMINDER_KEY"].encode(),env["ADMIN_TG"])
+        with db:
+            key=json.dumps([ch,addr,mid])
+            if not db.execute("INSERT INTO seen VALUES(?) ON CONFLICT DO NOTHING",(key,)).rowcount:
+                return None
+            if text.strip().partition(" ")[0]=="/logout" and ch in ("tg","wa"):
+                db.execute(f"DELETE FROM local_sync WHERE u=(SELECT id FROM users WHERE {ch}=?)",(addr,))
+            if ch=="tg" and hasattr(g,"mode"):
+                old=origin(db,addr)
+                if text=="/start":
+                    bot.command(ch,addr,"/resume",now)
+                if old!=g.mode and g.mode=="device":
+                    for table in ("tasks","attendance","queue"):
+                        db.execute(f"DELETE FROM {table} WHERE u=(SELECT id FROM users WHERE tg=?)",(addr,))
+                if text=="/logout":
+                    db.execute("DELETE FROM admin_config WHERE name=?",("main:"+addr,))
+                else:
+                    pulse(db,"main:"+addr,g.mode)
+            return bot.command(ch,addr,text,now)
+
+    def claim(db,ch,limit):
+        now=time.time()
+        with db:
+            db.execute("UPDATE queue SET state='failed' WHERE ch=? AND state='ready' AND tries>=3 AND at<=?",(ch,now))
+            rows=db.execute("""SELECT q.id,q.addr,q.body,q.tries FROM queue q JOIN users u ON q.u=u.id
+                WHERE q.ch=? AND q.state='ready' AND q.at<=? AND q.tries<3 AND u.paused=0
+                AND q.addr=CASE WHEN q.ch='tg' THEN u.tg ELSE u.wa END
+                AND (q.event NOT LIKE 'bc:%' OR u.consent=1)
+                AND (q.task IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.u=q.u AND t.k=q.task AND t.done=0 AND t.due>?))
+                ORDER BY q.id LIMIT ?""",(ch,now,now,limit)).fetchall()
+            for i,_,_,_ in rows:
+                db.execute("UPDATE queue SET tries=tries+1,at=? WHERE id=?",(now+120,i))
+        return [dict(id=i,addr=a,text=t,attempt=n+1) for i,a,t,n in rows]
+
+    def ack(db,ch,msg):
+        ok=msg.get("ok") is True
+        attempt=int(msg["attempt"])
+        status="sent" if ok else "failed" if attempt>=3 else "ready"
+        with db:
+            db.execute("UPDATE queue SET state=?,at=? WHERE id=? AND ch=? AND tries=? AND state='ready'",
+                       (status,time.time()+60,int(msg["id"]),ch,attempt))
+
+    def flush(db,limit=8):
+        for item in claim(db,"tg",limit):
+            try:
+                reply(item["addr"],item["text"],main=bool(origin(db,item["addr"])))
+                item["ok"]=True
+            except (requests.RequestException,ConnectionError,ValueError):
+                item["ok"]=False
+            ack(db,"tg",item)
+
+    @app.post("/hooks/main")
+    def primary():
+        if len(env.get("ITATS_BRIDGE_SECRET",""))<32:
+            abort(403)
+        guard("ITATS_BRIDGE_SECRET")
+        data=request.get_json()
+        if data["op"]=="health":
+            with closing(connect()) as db:
+                db.execute("SELECT u FROM local_sync LIMIT 1")
+            return jsonify(ok=data["id"]==env.get("LEGACY_BOT_ID"))
+        if data["op"]=="sync":
+            snap=data["snapshot"]
+            if not classroom_device.valid_snapshot(snap) or data["mode"] not in ("personal","shared"):
+                abort(400)
+            class Mirror(Bot):
+                def enqueue(self,u,event,text,task=None,targets=None):
+                    super().enqueue(u,event,text,task,self.recipients(u,"wa"))
+            with closing(connect()) as db,db:
+                bot=Mirror(db,env["REMINDER_KEY"].encode(),env["ADMIN_TG"])
+                for addr in data["targets"]:
+                    if origin(db,addr)!=data["mode"]:
+                        continue
+                    row=db.execute("""SELECT id FROM users WHERE tg=? AND paused=0 AND session IS NULL
+                        AND NOT EXISTS(SELECT 1 FROM local_sync WHERE u=users.id AND device_hash IS NOT NULL)""",(addr,)).fetchone()
+                    if not row:
+                        continue
+                    uid=row[0]
+                    if data.get("empty"):
+                        for k, in db.execute("SELECT k FROM tasks WHERE u=? AND done=0",(uid,)).fetchall():
+                            bot.cancel(uid,k)
+                        db.execute("UPDATE tasks SET done=1 WHERE u=?",(uid,))
+                    bot.apply_snapshot(uid,snap,time.time())
+            return jsonify(ok=True)
+        if data["op"]!="command" or data["mode"] not in ("shared","device","personal") or not re.fullmatch("[1-9][0-9]{0,17}",data["tg"]):
+            abort(400)
+        uid=int(data["tg"])
+        g.owner=str(uid)
+        g.out=[]
+        g.mode=data["mode"]
+        msg={"text":data["text"],"chat":{"id":uid,"type":"private"},"from":{"id":uid,"first_name":data["name"]},"mode":g.mode}
+        process_message({"message":msg,"update_id":"main:"+str(data["mid"])})
+        return jsonify(messages=g.out)
+
+    @app.post("/hooks/telegram")
+    def telegram():
+        guard("WEBHOOK_SECRET")
+        data=request.get_json()
+        uid=data.get("message",data.get("callback_query",{})).get("from",{}).get("id")
+        with closing(connect()) as db:
+            if uid and origin(db,uid):
+                reply(str(uid),"Akun ini sudah menggunakan bot utama. Buka @ItatsReminder_Bot.")
+                return "ok"
+        return process_message(data)
+
+    def process_message(data):
+        if "callback_query" in data:
+            return confirm_callback(data["callback_query"])
+        msg=data.get("message",{})
+        chat=msg.get("chat",{})
+        if chat.get("type")!="private" or not chat.get("id") or chat["id"]!=msg.get("from",{}).get("id") or not msg.get("text"):
+            return "ok"
+        with closing(connect()) as db:
+            addr=str(chat["id"])
+            answer=command(db,"tg",addr,msg["text"],data["update_id"])
+            if answer:
+                if msg["text"].strip() in ("/hubungkanwa","/wa") and link_button(db,addr,answer):
+                    pulse(db,"tg",time.time())
+                    return "ok"
+                if msg["text"].strip().partition(" ")[0]=="/cek":
+                    reply(addr,"🔍 Sedang memeriksa data Classroom ITATS yang tersimpan...")
+                view=format_telegram(db,msg,answer)
+                reply(addr,view or answer,formatted=view is not None)
+                pulse(db,"tg",time.time())
+                if msg["text"].startswith("/kirim "):
+                    flush(db)
+        return "ok"
+
+    @app.post("/hooks/wa")
+    def wa():
+        guard("WA_RELAY_SECRET")
+        data=request.get_json()
+        with closing(connect()) as db:
+            if data.get("op")=="command":
+                jid=data.get("addr","")
+                if not re.fullmatch(r"[0-9]{3,24}@(s\.whatsapp\.net|lid)",jid) or not data.get("id") or not data.get("text"):
+                    abort(400)
+                text=data["text"][:4096]
+                if text.strip() in ("/pause","/resume","/logout"):
+                    linked=db.execute("SELECT tg FROM users WHERE wa=?",(jid,)).fetchone()
+                    if linked and origin(db,linked[0]):
+                        return jsonify(reply="Gunakan "+text.strip()+" di bot Telegram utama agar kedua kanal tetap sinkron.")
+                answer=command(db,"wa",jid,text,data["id"])
+                return jsonify(reply=request_confirmation(db,jid,answer))
+            if data.get("op")=="ack":
+                for item in data["results"][:5]:
+                    ack(db,"wa",item)
+                return "ok"
+            if data.get("op")!="pull":
+                abort(400)
+            with db:
+                pulse(db,"pulse",time.time())
+                pulse(db,"wa",int(data.get("ready") is True))
+                pending=db.execute("SELECT 1 FROM queue WHERE ch='tg' AND state='ready' AND at<=? LIMIT 1",
+                                   (time.time(),)).fetchone()
+            if pending:
+                flush(db,1)
+            return jsonify(items=claim(db,"wa",5) if data.get("ready") is True else [])
+
+    @app.post("/hooks/monitor")
+    def monitor():
+        guard("CRON_SECRET")
+        with closing(connect()) as db:
+            bot=Bot(db,env["REMINDER_KEY"].encode(),env["ADMIN_TG"])
+            now=time.time()
+            bot.poll(fetch,now,batch=4)
+            bot.reminders(time.time())
+            flush(db)
+        return "ok"
+    return app
+

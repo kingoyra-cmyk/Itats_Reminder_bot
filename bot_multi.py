@@ -2,12 +2,13 @@ import os
 import sys
 import time
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import requests
 from dotenv import load_dotenv
 
 import database
 import itats_service
+from fuzzy import baca_jam, beban_tugas, urgensi
 
 # UTF-8 support on Windows CMD
 if sys.platform.startswith('win'):
@@ -52,117 +53,76 @@ def send_message(chat_id: int, text: str, parse_mode: str = "Markdown", disable_
         "parse_mode": parse_mode,
         "disable_web_page_preview": disable_preview
     }
+    return deliver(payload)
+
+
+def deliver(payload):
+    url = TELEGRAM_API_URL + "/sendMessage"
     try:
         res = requests.post(url, json=payload, timeout=10)
         return res.status_code == 200
     except Exception as e:
-        print(f"[!] Error kirim pesan ke {chat_id}: {e}")
+        print("[!] Telegram gagal dihubungi")
         return False
 
-def broadcast_message(text: str):
-    """Mengirim pesan notifikasi ke semua teman yang terdaftar"""
-    subscribers = database.get_all_subscribers()
-    for sub in subscribers:
-        send_message(sub["chat_id"], text)
-
 def handle_start(chat_id: int, user_name: str, username: str):
-    # Daftarkan teman langsung sebagai subscriber (Auto 0-Login!)
-    database.register_subscriber(chat_id, user_name, username)
-
+    database.register_subscriber(chat_id, user_name, username, personal=True)
     text = (
-        f"🎉 *Halo, {user_name}!* Selamat datang di *Bot Pengingat ITATS*.\n\n"
-        f"✅ *Kamu sudah otomatis terhubung ke sistem pengingat kelas!*\n"
-        f"Kamu **TIDAK PERLU LOGIN** dan **TIDAK PERLU CARI COOKIE** apa pun. Bot ini sudah otomatis memantau Classroom ITATS dan akan mengirim notifikasi ke chat kamu jika:\n"
-        f"• 🔔 *Ada presensi kuliah yang dibuka* (agar tidak kelewat batas absen!)\n"
-        f"• 📚 *Ada tugas kuliah baru yang belum selesai*\n\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"📌 *Perintah yang bisa kamu pakai:*\n"
-        f"• /cek - Cek tugas & presensi kuliah hari ini\n"
-        f"• /status - Cek status langganan notifikasi kamu\n"
-        f"• /pause - Jeda pengingat otomatis sementara\n"
-        f"• /resume - Lanjutkan kembali pengingat otomatis\n"
-        f"• /hubungkan - *(Opsional)* Hubungkan akun ITATS pribadi jika kamu dari kelas/jurusan lain\n"
-        f"• /logout - Berhenti berlangganan dari bot ini"
+        "Selamat datang di ITATS Reminder!\nTugas dan presensi hanya dari sesi Classroom milikmu.\n"
+        "/cek - Lihat tugas dan presensi\n"
+        "/status - Lihat status koneksi\n"
+        "/hubungkan - Pilih mode akun pribadi\n"
+        "/pause - Jeda pengingat\n"
+        "/resume - Lanjutkan pengingat\n"
+        "/logout - Berhenti berlangganan\n"
+        "/fuzzy 5 6 - Simulasi urgensi"
     )
-    send_message(chat_id, text)
+    send_message(chat_id, text, parse_mode="")
+
 
 def handle_hubungkan(chat_id: int):
-    text = (
-        f"💡 *PANDUAN HUBUNGKAN AKUN PRIBADI*\n\n"
-        f"📌 *Siapa yang perlu hubungkan akun?*\n"
-        f"• *Teman Sekelas (Informatika):* **TIDAK PERLU**. Cukup ketik /start kamu sudah otomatis menerima pengingat presensi & tugas kelas.\n"
-        f"• *Teman Beda Prodi / Beda Kelas:* Silakan hubungkan akun agar bot memantau mata kuliah pribadimu sendiri.\n\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"💻 *Cara Hubungkan (Lewat Browser Laptop/PC):*\n"
-        f"1. Buka [Classroom ITATS](https://classroom.itats.ac.id/mahasiswa/home) di browser (Chrome/Edge/Firefox).\n"
-        f"2. Tekan tombol *F12* di keyboard (atau klik kanan ➡️ *Inspect*).\n"
-        f"3. Klik tab *Network*, lalu muat ulang halaman (*F5*).\n"
-        f"4. Cari request bernama *`home`*, klik kanan ➡️ pilih *Copy* ➡️ *Copy as cURL*.\n"
-        f"5. *Paste / tempelkan* teks cURL tersebut langsung ke chat bot ini!\n\n"
-        f"📱 *Bagaimana jika lewat HP?*\n"
-        f"Cukup buka laptop sekali saja untuk salin cURL di atas, lalu kirimkan teks cURL-nya ke chat bot ini. Setelah terhubung, kamu bisa memantau semuanya langsung lewat HP tanpa perlu buka laptop lagi!\n\n"
-        f"🔒 *Catatan Keamanan:* Bot tidak menyimpan password ITATS kamu, hanya membaca cookie sesi sementara untuk jadwal presensi & tugas."
-    )
-    send_message(chat_id, text)
+    user = database.get_user(chat_id)
+    if user and user.get("session_cookie"):
+        send_message(chat_id, "Akun Classroom pribadi sudah memiliki sesi. Gunakan /cek untuk memeriksa apakah sesi masih berlaku.", parse_mode="")
+        return
+    send_message(chat_id, (
+        "Akun pribadi - belum terhubung.\n\n"
+        "Kamu sudah memilih mode akun pribadi. Pengingat kelas utama tidak akan dikirim ke akunmu.\n\n"
+        "Login Classroom melalui HP boleh dilakukan di https://classroom.itats.ac.id, "
+        "tetapi sesi tersebut tidak otomatis tersambung ke bot. Integrasi login resmi ITATS masih diperlukan.\n\n"
+        "Jangan kirim password, OTP, atau cookie ke bot. Ketik /status untuk melihat status koneksi."
+    ), parse_mode="")
+
 
 def handle_curl_message(chat_id: int, user_name: str, username: str, text: str):
-    send_message(chat_id, "⏳ *Sedang memverifikasi sesi Classroom pribadi kamu...* Mohon tunggu sebentar.")
-    
-    parsed = itats_service.parse_curl_command(text)
-    if not parsed["session"]:
-        send_message(chat_id, "❌ *Gagal:* Cookie sesi tidak ditemukan di dalam teks yang kamu kirim. Pastikan kamu menyalin perintah cURL dari request `home` di tab Network.")
+    # Do not accept account credentials through Telegram.
+    send_message(chat_id, "Jangan kirim cookie atau cURL ke Telegram. Hapus pesan yang berisi data sesi dan gunakan /hubungkan untuk informasi koneksi akun pribadi.", parse_mode="")
+
+
+def handle_fuzzy(chat_id: int, text: str):
+    try:
+        _, tugas, jam = text.split()
+        jumlah = int(tugas)
+        hasil = urgensi(jumlah, baca_jam(jam))
+    except ValueError:
+        send_message(chat_id, "Contoh simulasi: /fuzzy 5 6 untuk 5 tugas dan sisa 6 jam.")
         return
+    send_message(chat_id, f"*Simulasi* • {jumlah} tugas\n{hasil}")
 
-    count, new_session, new_xsrf, is_expired = itats_service.check_tasks(
-        parsed["session"],
-        parsed["xsrf"],
-        parsed["cf_clearance"],
-        parsed["user_agent"]
-    )
 
-    if is_expired or count is None:
-        send_message(
-            chat_id,
-            "❌ *Gagal Terhubung!* Sesi Classroom tampaknya sudah kedaluwarsa atau tidak valid.\n"
-            "Pastikan kamu sedang dalam kondisi login di browser saat menyalin cURL, lalu coba kirimkan lagi."
-        )
+def handle_cek(chat_id: int, text: str = "/cek"):
+    args = text.split()[1:]
+    try:
+        jam = baca_jam(" ".join(args)) if args else None
+    except ValueError:
+        send_message(chat_id, "Gunakan /cek atau /cek 6 jika deadline terdekat 6 jam lagi.")
         return
-
-    active_session = new_session if new_session else parsed["session"]
-    active_xsrf = new_xsrf if new_xsrf else parsed["xsrf"]
-    database.save_or_update_user(
-        chat_id=chat_id,
-        name=user_name,
-        username=username or "",
-        session=active_session,
-        xsrf=active_xsrf,
-        cf_clearance=parsed["cf_clearance"],
-        user_agent=parsed["user_agent"],
-        role="custom"
-    )
-    database.update_last_task_count(chat_id, count)
-
-    sukses_text = (
-        f"🎉 *AKUN PRIBADI BERHASIL TERHUBUNG!*\n\n"
-        f"👤 Nama: *{user_name}*\n"
-        f"📚 Tugas Belum Selesai Saat Ini: *{count} tugas*\n"
-        f"⏱️ Interval Pemantauan: *Setiap {CHECK_INTERVAL_MINUTES} menit*\n\n"
-        f"Bot sekarang otomatis mengawasi akun pribadimu. Ketik **/cek** kapan saja untuk cek status!"
-    )
-    send_message(chat_id, sukses_text)
-
-def handle_cek(chat_id: int):
     user = database.get_user(chat_id)
-    admin = database.get_admin_user()
-
-    # Tentukan cookie sesi mana yang dipakai: sesi pribadi jika ada, atau sesi kelas utama
-    target = user if (user and user.get("session_cookie")) else admin
-
+    target = user
+    if user and not user.get("session_cookie") and user.get("account_mode")=="shared":
+        target=database.get_admin_user()
     if not target or not target.get("session_cookie"):
-        send_message(chat_id, "⚠️ Server pemantau sedang offline. Silakan hubungi admin bot.")
-        return
-
-    send_message(chat_id, "🔍 *Sedang memeriksa data terbaru di Classroom ITATS...*")
+        return send_message(chat_id,"Sesi Classroom belum tersedia. Periksa /status.")
 
     # 1. Cek Tugas
     count, new_sess, new_xsrf, is_expired = itats_service.check_tasks(
@@ -187,34 +147,42 @@ def handle_cek(chat_id: int):
         target.get("user_agent", "")
     )
 
-    waktu_str = datetime.now().strftime("%H:%M:%S WIB")
+    waktu_str = datetime.now(timezone(timedelta(hours=7))).strftime("%d-%m-%Y, %H:%M WIB")
     
     # Format Tugas
-    if count == 0:
+    if not isinstance(count, int) or count < 0:
+        tugas_str = "Jumlah tugas belum bisa diambil."
+    elif count == 0:
         tugas_str = "0 tugas (Semua beres! 🎉)"
     else:
-        tugas_str = f"*{count} tugas* yang belum selesai! ⚠️"
+        tugas_str = f"*{count} tugas* yang belum selesai.\n"
+        tugas_str += urgensi(count, jam) if jam is not None else beban_tugas(count)
 
-    # Format Presensi
-    if not presensi_list:
-        presensi_str = "• Tidak ada presensi yang sedang dibuka hari ini."
+        tugas_str += "\n" + itats_service.task_deadlines(
+            count, new_sess or target["session_cookie"], new_xsrf or target.get("xsrf_token"),
+            target.get("cf_clearance"), target.get("user_agent")
+        )
+
+    if p_expired or presensi_list is None:
+        presensi_str = "Presensi belum bisa dicek."
     else:
-        p_lines = []
-        for p in presensi_list:
-            icon = "✅" if p["sudah_hadir"] else "🔔 *PRESENSI DIBUKA*"
-            p_lines.append(f"• *{p['mata_kuliah']}*: {icon}\n  ⏰ Batas: `{p['batas']}`")
-        presensi_str = "\n".join(p_lines)
+        pending = [
+            f"• *{p['mata_kuliah']}* — batas `{p['batas']}`"
+            for p in presensi_list if not p["sudah_hadir"]
+        ]
+        presensi_str = ("📝 *Belum presensi*\n" + "\n".join(pending)
+                        if pending else "Tidak ada presensi yang perlu diisi.")
 
     hasil_text = (
         f"📋 *STATUS CLASSROOM ITATS HARI INI*\n"
         f"⏰ _Dicek pada: {waktu_str}_\n\n"
         f"📚 *Status Tugas:*\n"
         f"{tugas_str}\n\n"
-        f"📝 *Presensi Dibuka:*\n"
         f"{presensi_str}\n\n"
         f"🔗 [Buka Classroom ITATS](https://classroom.itats.ac.id/mahasiswa/home)"
     )
-    send_message(chat_id, hasil_text)
+    if not send_message(chat_id, hasil_text):
+        send_message(chat_id, hasil_text[:4000], "")
 
 def handle_status(chat_id: int):
     user = database.get_user(chat_id)
@@ -225,6 +193,9 @@ def handle_status(chat_id: int):
     status_aktif = "🟢 Aktif Menerima Notifikasi" if user.get("is_active") else "🟡 Dijeda (Paused)"
     
     role = user.get("role", "subscriber")
+    if not user.get("session_cookie"):
+        send_message(chat_id, "Mode: Akun pribadi\nKoneksi Classroom: Belum terhubung\nPengingat kelas utama: Tidak aktif\nGunakan /hubungkan untuk informasi.", parse_mode="")
+        return
     if role == "admin":
         role_info = "👑 Admin Pemantau Kelas"
     elif role == "custom" or (role != "admin" and user.get("session_cookie")):
@@ -249,6 +220,10 @@ def handle_pause(chat_id: int):
     send_message(chat_id, "⏸️ *Notifikasi Pengingat Dijeda.*\nKamu tidak akan menerima pesan berkala. Ketik **/resume** jika ingin mengaktifkan kembali.")
 
 def handle_resume(chat_id: int):
+    user = database.get_user(chat_id)
+    if user and not user.get("session_cookie"):
+        handle_hubungkan(chat_id)
+        return
     database.set_user_status(chat_id, True)
     send_message(chat_id, "▶️ *Notifikasi Pengingat Diaktifkan Kembali!*\nKamu akan otomatis menerima pesan pengingat presensi dan tugas.")
 
@@ -312,27 +287,16 @@ def handle_admin_broadcast(chat_id: int, pesan: str):
         send_message(chat_id, "⚠️ Format salah. Gunakan: /broadcast pesan kamu di sini")
         return
 
-    subscribers = database.get_all_subscribers()
-    sukses = 0
-    gagal = 0
-    pesan_kirim = f"📢 *PENGUMUMAN DARI ADMIN BOT*\n\n{pesan}"
-
-    for sub in subscribers:
-        if sub["chat_id"] == chat_id:
-            continue  # Jangan kirim ke diri sendiri
-        ok = send_message(sub["chat_id"], pesan_kirim)
-        if ok:
-            sukses += 1
-        else:
-            gagal += 1
-
-    send_message(
-        chat_id,
-        f"✅ *Broadcast Selesai!*\n\n"
-        f"📨 Terkirim ke: *{sukses} pengguna*\n"
-        f"❌ Gagal: *{gagal} pengguna*\n\n"
-        f"_Pesan yang dikirim:_\n\"{pesan}\""
-    )
+    from concurrent.futures import ThreadPoolExecutor
+    ids = [u["chat_id"] for u in database.get_all_subscribers() if u["chat_id"] != chat_id]
+    channel = os.getenv("TELEGRAM_CHANNEL_ID")
+    if channel:
+        ids.append(channel)
+    message = "Pengumuman admin\n\n" + pesan
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        tg = [pool.submit(send_message, uid, message, "") for uid in ids]
+    send_message(chat_id, f"Broadcast untuk {len(ids)} pengguna. Telegram berhasil {sum(bool(f.result()) for f in tg)}.",
+                 parse_mode="")
 
 def handle_admin_kick(chat_id: int, target_id_str: str):
     """Hapus pengguna dari bot berdasarkan chat_id"""
@@ -424,122 +388,15 @@ def handle_admin_demote(chat_id: int, target_id_str: str):
     send_message(chat_id, f"✅ *{nama}* (ID: `{target_id}`) berhasil diturunkan kembali ke *{new_role}*.")
 
 def background_monitor_loop():
-    """
-    Loop pemantauan di latar belakang:
-    Mengecek tugas & presensi secara berkala dan membroadcast ke semua teman yang terdaftar.
-    """
-    global last_known_task_count
-    print("[*] Background monitor loop telah berjalan...")
+    from cloud_bot import scan
+    state = {}
     while True:
         try:
-            admin = database.get_admin_user()
-            if not admin:
-                print("[!] Belum ada sesi pemantau utama di database. Menunggu...")
-                time.sleep(60)
-                continue
-
-            now_str = datetime.now().strftime("%H:%M:%S")
-            subscribers = database.get_all_subscribers()
-            print(f"\n[{now_str}] Memeriksa ITATS untuk {len(subscribers)} penerima notifikasi...")
-
-            sess = admin.get("session_cookie", "")
-            xsrf = admin.get("xsrf_token", "")
-            cf = admin.get("cf_clearance", "")
-            ua = admin.get("user_agent", "")
-
-            # 1. Pengecekan Tugas
-            count, new_sess, new_xsrf, is_expired = itats_service.check_tasks(sess, xsrf, cf, ua)
-            if is_expired:
-                print(f"[{now_str}] [!] Sesi pemantau utama EXPIRED!")
-                send_message(admin["chat_id"], "⚠️ *Sesi Pemantau Utama Kedaluwarsa!* Mohon perbarui cURL kamu.")
-                time.sleep(1800)
-                continue
-
-            # Auto Keep-Alive sesi admin
-            if new_sess:
-                database.update_user_cookies(admin["chat_id"], new_sess, new_xsrf)
-                sess = new_sess
-                if new_xsrf:
-                    xsrf = new_xsrf
-
-            # Notifikasi Tugas jika ada tugas baru
-            if isinstance(count, int):
-                print(f"[{now_str}] Status Tugas: {count} tugas.")
-                if count > 0 and (last_known_task_count is None or count > last_known_task_count):
-                    pesan_tugas = (
-                        f"📢 *PERINGATAN TUGAS ITATS!*\n\n"
-                        f"📌 Ada *{count} tugas* yang belum selesai!\n"
-                        f"🔗 [Buka Classroom ITATS]({itats_service.ENDPOINT_HOME})\n\n"
-                        f"⏰ _Pengecekan: {now_str}_"
-                    )
-                    broadcast_message(pesan_tugas)
-                    last_known_task_count = count
-                elif count == 0 and last_known_task_count is not None and last_known_task_count > 0:
-                    broadcast_message("🎉 *Hebat!* Semua tugas Classroom kelas sudah selesai dikerjakan.")
-                    last_known_task_count = 0
-
-            # 2. Pengecekan Presensi Dibuka (Kelas Utama)
-            presensi_list, p_expired = itats_service.check_presensi(sess, xsrf, cf, ua)
-            if presensi_list:
-                for p in presensi_list:
-                    mk = p["mata_kuliah"]
-                    key = f"broadcast_{mk}_{p['batas']}"
-                    # Kirim broadcast pengingat presensi jika dibuka dan belum pernah diingatkan hari ini
-                    if key not in notified_presensi:
-                        pesan_absen = (
-                            f"🔔 *PENGINGAT PRESENSI KULIAH ITATS!*\n\n"
-                            f"Presensi sedang dibuka untuk:\n"
-                            f"📌 Mata Kuliah: *{mk}*\n"
-                            f"⏰ Batas Waktu: *{p['batas']}*\n\n"
-                            f"👉 Jangan sampai lupa absen! Segera buka [Classroom ITATS]({itats_service.ENDPOINT_HOME}) sekarang!"
-                        )
-                        broadcast_message(pesan_absen)
-                        notified_presensi.add(key)
-                        print(f"[{now_str}] [!] Presensi broadcast terkirim: {mk} (Batas: {p['batas']})")
-
-            # 3. Pengecekan Khusus untuk Teman Beda Prodi (Akun Pribadi Custom)
-            custom_users = database.get_all_active_users_with_cookie()
-            for cu in custom_users:
-                if cu["chat_id"] == admin["chat_id"]:
-                    continue  # Admin sudah dicek di atas
-
-                c_cid = cu["chat_id"]
-                c_name = cu.get("name", "Teman")
-                c_sess = cu.get("session_cookie", "")
-                c_xsrf = cu.get("xsrf_token", "")
-                c_cf = cu.get("cf_clearance", "")
-                c_ua = cu.get("user_agent", "")
-                c_last_task = cu.get("last_task_count", 0)
-
-                # Cek Tugas Beda Prodi
-                c_count, c_newsess, c_newxsrf, c_expired = itats_service.check_tasks(c_sess, c_xsrf, c_cf, c_ua)
-                if c_expired:
-                    send_message(c_cid, "⚠️ *Sesi Akun ITATS Kamu Kedaluwarsa!*\nKetik /hubungkan untuk memperbarui sesi.")
-                    continue
-
-                if c_newsess:
-                    database.update_user_cookies(c_cid, c_newsess, c_newxsrf)
-                    c_sess = c_newsess
-
-                if isinstance(c_count, int):
-                    if c_count > 0 and (c_last_task is None or c_count > c_last_task):
-                        send_message(c_cid, f"📢 *PENGINGAT TUGAS ITATS!*\n\nHalo *{c_name}*, ada *{c_count} tugas* belum selesai di akunmu!\n🔗 [Buka Classroom ITATS]({itats_service.ENDPOINT_HOME})")
-                        database.update_last_task_count(c_cid, c_count)
-
-                # Cek Presensi Beda Prodi
-                c_presensi, _ = itats_service.check_presensi(c_sess, c_xsrf, c_cf, c_ua)
-                if c_presensi:
-                    for cp in c_presensi:
-                        mk = cp["mata_kuliah"]
-                        key = f"custom_{c_cid}_{mk}_{cp['batas']}"
-                        if not cp["sudah_hadir"] and key not in notified_presensi:
-                            send_message(c_cid, f"🔔 *PENGINGAT PRESENSI ITATS!*\n\nHalo *{c_name}*, presensi dibuka untuk:\n📌 Mata Kuliah: *{mk}*\n⏰ Batas Waktu: *{cp['batas']}*\n👉 Segera buka [Classroom ITATS]({itats_service.ENDPOINT_HOME})!")
-                            notified_presensi.add(key)
-
-        except Exception as e:
-            print(f"[!] Error pada background monitor: {e}")
-
+            scan(state)
+        except Exception:
+            print("Pengecekan gagal, akan dicoba lagi.")
         time.sleep(CHECK_INTERVAL_MINUTES * 60)
+
 
 def auto_register_admin():
     """Mendaftarkan akun pemilik dari .env secara otomatis sebagai Admin Pemantau"""
@@ -552,10 +409,76 @@ def auto_register_admin():
     if admin_chat_id and session:
         try:
             cid = int(admin_chat_id)
-            database.save_or_update_user(cid, "Aryo (Admin)", "aryosyarif", session, xsrf, cf, ua, role="admin")
+            database.save_or_update_user(cid, "Admin", "", session, xsrf, cf, ua, role="admin")
             print(f"[+] Akun utama (Admin Chat ID {cid}) siap sebagai pemantau kelas.")
         except Exception as e:
             print(f"[!] Gagal auto-register admin: {e}")
+
+def handle_update(update):
+    msg = update.get("message")
+    if not msg or not msg.get("text"):
+        return
+
+    chat_id = msg["chat"]["id"]
+    first_name = msg["from"].get("first_name", "Teman")
+    username = msg["from"].get("username", "")
+    text = msg["text"].strip()
+
+    # ── Perintah Admin Eksklusif ──
+    if msg["chat"].get("type") != "private" or msg["from"].get("id") != chat_id:
+        return
+    if text.lower() in ("/wa", "/wa putus", "/wa status"):
+        send_message(chat_id, "Gunakan /hubungkanwa di bot v2 Baileys.")
+    elif text.startswith("/admin") and is_admin(chat_id):
+        handle_admin_panel(chat_id)
+    elif text.startswith("/daftar") and is_admin(chat_id):
+        handle_admin_daftar(chat_id)
+    elif text.startswith("/sesi") and is_admin(chat_id):
+        handle_admin_sesi(chat_id)
+    elif text.startswith("/broadcast") and is_super_admin(chat_id):
+        pesan = text[len("/broadcast"):].strip()
+        handle_admin_broadcast(chat_id, pesan)
+    elif text.startswith("/kick") and is_super_admin(chat_id):
+        target = text[len("/kick"):].strip()
+        handle_admin_kick(chat_id, target)
+    elif text.startswith("/promote") and is_super_admin(chat_id):
+        target = text[len("/promote"):].strip()
+        handle_admin_promote(chat_id, target)
+    elif text.startswith("/demote") and is_super_admin(chat_id):
+        target = text[len("/demote"):].strip()
+        handle_admin_demote(chat_id, target)
+    # ── Perintah Admin yang diketik orang biasa → tolak diam-diam ──
+    elif text.startswith(("/admin", "/daftar", "/broadcast", "/kick", "/sesi", "/promote", "/demote")) and not is_admin(chat_id):
+        send_message(chat_id, "❓ Perintah tidak dikenali.\nKetik **/cek** untuk cek status tugas & presensi, atau **/help** untuk bantuan.")
+    # ── Perintah Umum ──
+    elif text == "/start personal" or text.startswith("/hubungkan"):
+        database.register_subscriber(chat_id, first_name, username, personal=True)
+        handle_hubungkan(chat_id)
+    elif text.startswith("/start"):
+        handle_start(chat_id, first_name, username)
+    elif text.startswith("/cek") or text.startswith("/tugas") or text.startswith("/presensi"):
+        handle_cek(chat_id, text)
+    elif text.split("@")[0].split()[:1] == ["/fuzzy"]:
+        handle_fuzzy(chat_id, text)
+    elif text.startswith("/status"):
+        handle_status(chat_id)
+    elif text.startswith("/pause"):
+        handle_pause(chat_id)
+    elif text.startswith("/resume"):
+        handle_resume(chat_id)
+    elif text.startswith("/logout"):
+        handle_logout(chat_id)
+    elif text.startswith("/help"):
+        handle_start(chat_id, first_name, username)
+    elif "classroom_itats_session" in text or text.lower().startswith("curl"):
+        handle_curl_message(chat_id, first_name, username, text)
+    else:
+        send_message(
+            chat_id,
+            f"❓ Perintah tidak dikenali.\n"
+            f"Ketik **/cek** untuk cek status tugas & presensi, atau **/help** untuk bantuan."
+        )
+
 
 def main():
     database.init_db()
@@ -584,62 +507,7 @@ def main():
                 data = res.json()
                 for update in data.get("result", []):
                     offset = update["update_id"] + 1
-                    msg = update.get("message")
-                    if not msg or not msg.get("text"):
-                        continue
-
-                    chat_id = msg["chat"]["id"]
-                    first_name = msg["from"].get("first_name", "Teman")
-                    username = msg["from"].get("username", "")
-                    text = msg["text"].strip()
-
-                    # ── Perintah Admin Eksklusif ──
-                    if text.startswith("/admin") and is_admin(chat_id):
-                        handle_admin_panel(chat_id)
-                    elif text.startswith("/daftar") and is_admin(chat_id):
-                        handle_admin_daftar(chat_id)
-                    elif text.startswith("/sesi") and is_admin(chat_id):
-                        handle_admin_sesi(chat_id)
-                    elif text.startswith("/broadcast") and is_super_admin(chat_id):
-                        pesan = text[len("/broadcast"):].strip()
-                        handle_admin_broadcast(chat_id, pesan)
-                    elif text.startswith("/kick") and is_super_admin(chat_id):
-                        target = text[len("/kick"):].strip()
-                        handle_admin_kick(chat_id, target)
-                    elif text.startswith("/promote") and is_super_admin(chat_id):
-                        target = text[len("/promote"):].strip()
-                        handle_admin_promote(chat_id, target)
-                    elif text.startswith("/demote") and is_super_admin(chat_id):
-                        target = text[len("/demote"):].strip()
-                        handle_admin_demote(chat_id, target)
-                    # ── Perintah Admin yang diketik orang biasa → tolak diam-diam ──
-                    elif text.startswith(("/admin", "/daftar", "/broadcast", "/kick", "/sesi", "/promote", "/demote")) and not is_admin(chat_id):
-                        send_message(chat_id, "❓ Perintah tidak dikenali.\nKetik **/cek** untuk cek status tugas & presensi, atau **/help** untuk bantuan.")
-                    # ── Perintah Umum ──
-                    elif text.startswith("/start"):
-                        handle_start(chat_id, first_name, username)
-                    elif text.startswith("/hubungkan"):
-                        handle_hubungkan(chat_id)
-                    elif text.startswith("/cek") or text.startswith("/tugas") or text.startswith("/presensi"):
-                        handle_cek(chat_id)
-                    elif text.startswith("/status"):
-                        handle_status(chat_id)
-                    elif text.startswith("/pause"):
-                        handle_pause(chat_id)
-                    elif text.startswith("/resume"):
-                        handle_resume(chat_id)
-                    elif text.startswith("/logout"):
-                        handle_logout(chat_id)
-                    elif text.startswith("/help"):
-                        handle_start(chat_id, first_name, username)
-                    elif "classroom_itats_session" in text or text.lower().startswith("curl"):
-                        handle_curl_message(chat_id, first_name, username, text)
-                    else:
-                        send_message(
-                            chat_id,
-                            f"❓ Perintah tidak dikenali.\n"
-                            f"Ketik **/cek** untuk cek status tugas & presensi, atau **/help** untuk bantuan."
-                        )
+                    handle_update(update)
             elif res.status_code == 409:
                 print("[!] Conflict: Ada instance bot lain yang sedang berjalan. Menunggu 5 detik...")
                 time.sleep(5)

@@ -1,0 +1,14 @@
+.env*
+*.db*
+cookies*
+edge_*/
+.venv/
+__pycache__/
+*.log
+*.bat
+auto_login*.py
+bot_single.py
+
+alpha/data/
+alpha/node_modules/
+alpha/

@@ -1,0 +1,16 @@
+**
+!requirements.txt
+!requirements-worker.txt
+!run_baileys.py
+!whatsapp.py
+!itats_service.py
+!alpha/
+alpha/*
+!alpha/package*.json
+!alpha/AI_Reminder.py
+!alpha/bridge.mjs
+!alpha/v2/
+alpha/v2/*
+!alpha/v2/*.py
+!admin_panel.py
+!admin_panel.html

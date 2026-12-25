@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "classroom": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/monitor",
+      "requestMethod": "POST"
+    }
+  }
+}

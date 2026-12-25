@@ -1,0 +1,257 @@
+import tempfile, sqlite3, time, unittest, secrets
+from pathlib import Path
+from unittest.mock import patch
+from hybrid_backend import make_app, Bot
+from cryptography.fernet import Fernet
+
+
+class Hybrid(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path=Path(tmp.name)/"worker.db"
+        self.env={key:secrets.token_hex(32) for key in ("ADMIN_PASSWORD","PANEL_SECRET","WA_RELAY_SECRET","WEBHOOK_SECRET","CRON_SECRET")}
+        self.env.update(TG_TOKEN="fake",ADMIN_TG="123",V2_HOST="localhost",REMINDER_KEY=Fernet.generate_key().decode())
+        self.bot=Bot(self.path,self.env["REMINDER_KEY"].encode(),"123")
+        self.bot.q("CREATE TABLE local_sync(u INTEGER PRIMARY KEY,pair_hash TEXT,pair_until REAL,device_hash TEXT,synced REAL,status TEXT)")
+        self.addCleanup(self.bot.db.close)
+        def connect():
+            c=sqlite3.connect(self.path)
+            c.row_factory=sqlite3.Row
+            return c
+        self.env["VERCEL_URL"]="build.example.org"
+        self.client=make_app(connect,self.env).test_client()
+        self.post=patch("hybrid_backend.requests.post").start()
+        self.addCleanup(patch.stopall)
+        self.post.return_value.status_code=200
+        self.post.return_value.json.return_value={"ok":True}
+        self.n=0
+
+    def telegram(self,text,uid=123):
+        self.n+=1
+        r=self.client.post("/hooks/telegram",json=dict(update_id=self.n,message={"chat":{"id":uid,"type":"private"},"from":{"id":uid},"text":text}),
+            headers={"X-Telegram-Bot-Api-Secret-Token":self.env["WEBHOOK_SECRET"]})
+        self.assertEqual(r.status_code,200)
+        return self.post.call_args.kwargs["json"]["text"]
+
+    def wa(self,**payload):
+        r=self.client.post("/hooks/wa",json=payload,headers={"Authorization":"Bearer "+self.env["WA_RELAY_SECRET"]})
+        self.assertEqual(r.status_code,200)
+        return r.json
+
+    def main_request(self,**body):
+        self.env["ITATS_BRIDGE_SECRET"]="s"*40
+        return self.client.post("/hooks/main",json=body,headers={"Authorization":"Bearer "+"s"*40})
+
+    def main_cmd(self,text,mode="shared",uid=123):
+        self.n+=1
+        r=self.main_request(op="command",tg=str(uid),name="<Admin>",mode=mode,text=text,mid=self.n)
+        self.assertEqual(r.status_code,200)
+        return r.json["messages"][-1]["text"]
+
+    def test_main_to_wa(self):
+        self.assertEqual(self.client.post("/hooks/main",json={}).status_code,403)
+        welcome=self.main_cmd("/start")
+        self.assertIn("Kelas utama",welcome)
+        self.assertIn("Bot Pengingat ITATS",welcome)
+        self.assertIn("&lt;Admin&gt;",welcome)
+        self.assertNotIn("\\n",welcome)
+        self.assertEqual([line.split()[1] for line in welcome.splitlines() if line.startswith("• /")],
+                         "/cek /status /pause /resume /hubungkan /hubungkanwa /putuswa /logout /cek /prioritas /fuzzy".split())
+        self.assertIn("/ikut",welcome)
+        self.assertIn("/stop",welcome)
+        code=self.main_cmd("/hubungkanwa").split()[-1]
+        self.wa(op="command",addr="55123@lid",text="/taut "+code,id="1")
+        self.assertTrue(self.post.call_args.args[0].endswith("/api/bridge"))
+        val=self.post.call_args.kwargs["json"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[-1]
+        self.assertIn("tidak berlaku",self.main_cmd("/konfirmasiwa "+val,uid=234))
+        self.assertIn("terhubung",self.main_cmd("/konfirmasiwa "+val))
+        self.main_cmd("/hubungkan",mode="device",uid=234)
+        data=dict(tasks=[dict(id="a"*12,due=int(time.time())+8000,submitted=False,name="Materi")],
+                  attendance=[dict(mata_kuliah="Basis Data",batas="12.00",sudah_hadir=False)])
+        for _ in range(2):
+            self.assertTrue(self.main_request(op="sync",snapshot=data,targets=["123","234"],mode="shared").json["ok"])
+        self.assertEqual(self.bot.q("SELECT count(*) FROM tasks").fetchone()[0],1)
+        self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE ch='tg'").fetchone()[0],0)
+        self.assertEqual(len(self.wa(op="pull",ready=True)["items"]),2)
+        self.assertIn("Materi",self.main_cmd("/prioritas"))
+        self.assertIn("bot utama",self.telegram("/logout"))
+        self.assertIn("Terhubung",self.main_cmd("/status"))
+        self.main_cmd("/pause")
+        self.assertIn("Dijeda",self.main_cmd("/status"))
+
+    def test_device_private(self):
+        import re,hashlib
+        code=re.search("<code>(.+?)</code>",self.main_cmd("/hubungkan","device"))[1]
+        key="x"*40
+        def submit(auth,uid="123",**data):
+            return self.client.post("/hooks/classroom",json=dict(tg=uid,**data),
+                    headers={"Authorization":"Bearer "+auth}).status_code
+        pair={"device_hash":hashlib.sha256(key.encode()).hexdigest()}
+        self.assertEqual(submit(code,"999",**pair),401)
+        self.assertEqual(submit(code,**pair),200)
+        self.assertEqual(submit(code,**pair),401)
+        snap=dict(tasks=[],attendance=[])
+        self.assertEqual(submit(key,snapshot=snap,cookie="bad"),400)
+        self.assertEqual(submit(key,snapshot=snap),200)
+        self.main_cmd("/logout","device")
+        self.assertEqual(submit(key,snapshot=snap),401)
+
+    def pair(self):
+        code=self.telegram("/hubungkanwa").split()[-1]
+        self.wa(op="command",addr="55123@lid",text="/taut "+code,id="1")
+        code=self.post.call_args.kwargs["json"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[-1]
+        self.assertIn("terhubung",self.telegram("/konfirmasiwa "+code))
+        self.telegram("/ikut")
+
+    def callback(self,data,uid=123):
+        cb={"id":"q","from":{"id":uid},"message":{"message_id":7,"chat":{"id":uid,"type":"private"}},"data":data}
+        r=self.client.post("/hooks/telegram",json={"callback_query":cb},
+                           headers={"X-Telegram-Bot-Api-Secret-Token":self.env["WEBHOOK_SECRET"]})
+        self.assertEqual(r.status_code,200)
+
+    def buttons(self):
+        from urllib.parse import urlparse,parse_qs
+        self.bot.q("INSERT INTO admin_config VALUES('wa_bot_phone','628000000000') ON CONFLICT DO NOTHING")
+        self.bot.db.commit()
+        self.telegram("/hubungkanwa")
+        url=urlparse(self.post.call_args.kwargs["json"]["reply_markup"]["inline_keyboard"][0][0]["url"])
+        self.assertEqual((url.scheme,url.netloc,url.path),("https","wa.me","/628000000000"))
+        text=parse_qs(url.query)["text"][0]
+        self.assertRegex(text,r"^/taut [0-9a-f]{16}$")
+        wa=self.wa(op="command",addr="55555@lid",text=text,id=text)["reply"]
+        tg=self.post.call_args.kwargs["json"]
+        self.assertIn(wa.split("*")[1],tg["text"])
+        self.assertEqual(tg["chat_id"],"123")
+        return [b["callback_data"] for b in tg["reply_markup"]["inline_keyboard"][0]]
+
+    def test_buttons_bound_to_owner_single_use(self):
+        yes,no=self.buttons()
+        self.callback(yes,456)
+        self.assertEqual(self.bot.q("SELECT count(*) FROM users WHERE wa IS NOT NULL").fetchone()[0],0)
+        self.callback(yes)
+        self.assertIn("berhasil",self.post.call_args.kwargs["json"]["text"])
+        self.callback(no)
+        self.callback(yes)
+        self.assertEqual(self.bot.q("SELECT wa FROM users WHERE tg='123'").fetchone()[0],"55555@lid")
+        self.assertEqual(self.bot.q("SELECT count(*) FROM links").fetchone()[0],0)
+
+    def test_cancel_or_expire(self):
+        yes,no=self.buttons()
+        self.callback(no)
+        self.callback(yes)
+        yes,no=self.buttons()
+        self.bot.q("UPDATE links SET until=0")
+        self.bot.db.commit()
+        self.callback(yes)
+        self.assertIsNone(self.bot.q("SELECT wa FROM users WHERE tg='123'").fetchone()[0])
+
+    def test_config_diagnostics(self):
+        with self.assertRaisesRegex(RuntimeError,"ADMIN_PASSWORD") as err:
+            make_app(config=dict(self.env,ADMIN_PASSWORD="short-secret"))
+        self.assertNotIn("short-secret",str(err.exception))
+        with self.assertRaisesRegex(RuntimeError,"PANEL_SECRET"):
+            make_app(config=dict(self.env,PANEL_SECRET=self.env["CRON_SECRET"]))
+        with self.assertLogs(level="ERROR") as logs:
+            c=make_app(config=dict(self.env,CRON_SECRET="")).test_client()
+        self.assertIn("CRON_SECRET (missing)",str(logs.output))
+        with c.get("/") as page:
+            self.assertEqual(page.status_code,200)
+        self.assertEqual(c.get("/api/state").status_code,401)
+        self.assertEqual(c.post("/hooks/monitor").status_code,503)
+
+    def test_setup_telegram(self):
+        self.env.update(TG_TOKEN="123:"+"a"*35,LEGACY_BOT_ID="123")
+        def setup():
+            return self.client.post("/api/telegram/setup",json={},headers={"X-Admin":"1"})
+        self.assertEqual(setup().status_code,401)
+        self.client.post("/login",json={"password":self.env["ADMIN_PASSWORD"]},headers={"X-Admin":"1"})
+        self.assertIn("lama",setup().json["message"])
+        self.post.assert_not_called()
+        self.env["LEGACY_BOT_ID"]="999"
+        from unittest.mock import Mock
+        def result(value):
+            return Mock(status_code=200,json=lambda:dict(ok=True,result=value))
+        me=result(dict(is_bot=True,id=123,username="test"))
+        self.post.side_effect=[me,result(dict(url="https://example.org/old"))]
+        self.assertIn("tidak diubah",setup().json["message"])
+        self.assertEqual(self.post.call_count,2)
+        self.post.side_effect=[me,result(dict(url="")),result(True),result(dict(url="https://localhost/hooks/telegram",allowed_updates=["message","callback_query"]))]
+        self.assertIn("@test",setup().json["message"])
+        self.assertFalse(self.post.call_args_list[-2].kwargs["json"]["drop_pending_updates"])
+
+    def test_telegram_reference_style(self):
+        first=self.telegram("/start")
+        self.assertIn("🎉 <b>Halo,",first)
+        self.assertIn("• /cek –",first)
+        self.assertIn("/hubungkanwa",first)
+        self.assertIn("Belum terhubung",first)
+        self.assertEqual(self.post.call_args.kwargs["json"]["parse_mode"],"HTML")
+        check=self.telegram("/cek")
+        self.assertIn("STATUS CLASSROOM ITATS HARI INI",check)
+        self.assertIn("WIB",check)
+        self.assertNotIn("Semua beres",check)
+        self.assertIn("90/100",self.telegram("/fuzzy 5 6"))
+        self.assertIn("STATUS PENGINGAT",self.telegram("/status"))
+        self.bot.connect(1,{"session_cookie":"dummy"})
+        self.bot.apply_snapshot(1,dict(tasks=[dict(id="a",name="<SQL> & PHP",due=time.time()+3600)],attendance=[]),time.time())
+        result=self.telegram("/cek 6")
+        self.assertIn("&lt;SQL&gt; &amp; PHP",result)
+        self.assertIn("Urgensi tugas",result)
+
+    def test_auth(self):
+        for url in ("telegram","wa","monitor"):
+            self.assertEqual(self.client.post("/hooks/"+url,json={}).status_code,403)
+        self.assertEqual(self.client.get("/api/state").status_code,401)
+
+    def test_broadcast_claim_and_ack(self):
+        self.pair()
+        self.telegram("/start",456)
+        self.telegram(self.telegram("/broadcast Halo").splitlines()[-1])
+        self.assertEqual(self.wa(op="pull",ready=False)["items"],[])
+        item,=self.wa(op="pull",ready=True)["items"]
+        self.assertEqual(item["addr"],"55123@lid")
+        self.assertFalse(self.wa(op="pull",ready=True)["items"])
+        self.wa(op="ack",results=[dict(item,ok=True)])
+        self.assertEqual(self.bot.q("select count(*) from queue where state='sent'").fetchone()[0],2)
+
+    def test_scheduled_host(self):
+        headers={"Authorization":"Bearer "+self.env["CRON_SECRET"]}
+        for host,status in [("build.example.org",200),("unknown.example.org",400)]:
+            r=self.client.post("/hooks/monitor",base_url="https://"+host,headers=headers)
+            self.assertEqual(r.status_code,status)
+        self.assertEqual(self.client.get("/",base_url="https://build.example.org").status_code,400)
+        self.assertEqual(self.client.post("/hooks/monitor",base_url="https://build.example.org").status_code,403)
+
+    def test_worker_resumes_pending_telegram_once(self):
+        self.pair()
+        self.post.reset_mock()
+        self.bot.q("INSERT INTO queue(u,event,ch,addr,body) VALUES(1,'probe','tg','123','test')")
+        self.bot.db.commit()
+        for _ in range(2):
+            self.assertEqual(self.wa(op="pull",ready=True)["items"],[])
+        self.post.assert_called_once()
+        self.assertEqual(self.bot.q("SELECT state FROM queue WHERE event='probe'").fetchone()[0],"sent")
+
+    def test_monitor(self):
+        self.pair()
+        self.bot.connect(1,{"session_cookie":"dummy"})
+        with patch("hybrid_backend.fetch",return_value=[dict(id="one",name="SQL",due=time.time()+5000)]):
+            r=self.client.post("/hooks/monitor",headers={"Authorization":"Bearer "+self.env["CRON_SECRET"]})
+            self.assertEqual(r.status_code,200)
+        self.assertIn("SQL",self.wa(op="pull",ready=True)["items"][0]["text"])
+        self.assertIn("SQL",self.post.call_args.kwargs["json"]["text"])
+
+    def test_group_and_replay(self):
+        self.assertEqual(self.client.post("/hooks/wa",json=dict(op="command",addr="1@g.us",id="3",text="/cek"),
+            headers={"Authorization":"Bearer "+self.env["WA_RELAY_SECRET"]}).status_code,400)
+        self.pair()
+        self.assertIsNone(self.wa(op="command",addr="55123@lid",id="1",text="STOP")["reply"])
+        self.assertEqual(self.bot.q("SELECT wa FROM users").fetchone()[0],"55123@lid")
+
+    def test_pause(self):
+        self.pair()
+        self.telegram(self.telegram("/broadcastwa info").splitlines()[-1])
+        self.telegram("/pause")
+        self.assertFalse(self.wa(op="pull",ready=True)["items"])
+
