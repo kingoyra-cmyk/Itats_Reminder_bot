@@ -215,6 +215,23 @@ class Hybrid(unittest.TestCase):
         self.wa(op="ack",results=[dict(item,ok=True)])
         self.assertEqual(self.bot.q("select count(*) from queue where state='sent'").fetchone()[0],2)
 
+    def test_long_attendance_history(self):
+        self.main_cmd("/start")
+        past=dict(mata_kuliah="Past",batas="07.00",sudah_hadir=True)
+        current=dict(mata_kuliah="Bahasa Indonesia",batas="09.00",sudah_hadir=False)
+        snap=dict(tasks=[],attendance=[past]*30+[current])
+        result=self.main_request(op="sync",snapshot=snap,targets=["123"],mode="shared")
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(self.bot.q("SELECT summary FROM attendance").fetchone()[0],
+                         "Bahasa Indonesia sampai 09.00")
+
+    def test_attendance_survives_bad_task(self):
+        from hybrid_backend import bridge_snapshot
+        item=dict(mata_kuliah="Bahasa Indonesia",batas="09.00",sudah_hadir=False)
+        result=bridge_snapshot(dict(tasks=[{"id":"bad"}],attendance=[item]))
+        self.assertEqual(result,dict(tasks=[],attendance=[item]))
+        self.assertIsNone(bridge_snapshot(dict(tasks=[],attendance=[{}]))["attendance"])
+
     def test_relay_clock(self):
         self.env["ITATS_BRIDGE_SECRET"]="s"*40
         with patch("hybrid_backend.time.time",return_value=3600):

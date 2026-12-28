@@ -57,6 +57,34 @@ def connect_pg():
     return PG()
 
 
+def bridge_snapshot(snapshot):
+    """Keep independent feeds separate, using the same validation for each row."""
+    if not isinstance(snapshot,dict) or set(snapshot) != {"tasks","attendance"}:
+        abort(400)
+    clean = {"tasks": [], "attendance": None}
+    for field,keys,limit in (("tasks",("name","due","submitted","id"),300),
+                             ("attendance",("mata_kuliah","batas","sudah_hadir"),300)):
+        rows = snapshot[field]
+        if rows is None and field == "attendance":
+            continue
+        if not isinstance(rows,list) or len(rows)>limit:
+            abort(400)
+        accepted = []
+        for row in rows:
+            if not isinstance(row,dict):
+                continue
+            item = {key:row.get(key) for key in keys}
+            if field == "attendance" and item["batas"] is None:
+                item["batas"] = "belum tersedia"
+            if classroom_device.valid_snapshot(dict({"tasks":[],"attendance":None}, **{field:[item]})):
+                accepted.append(item)
+        if len(accepted)!=len(rows):
+            print("Skipped invalid",field,len(rows)-len(accepted))
+        if accepted or not rows:
+            clean[field] = accepted
+    return clean
+
+
 def make_app(connect=connect_pg, config=None):
     env=os.environ if config is None else config
     keys=["ADMIN_PASSWORD","PANEL_SECRET","WA_RELAY_SECRET","WEBHOOK_SECRET","CRON_SECRET","REMINDER_KEY"]
@@ -302,8 +330,10 @@ def make_app(connect=connect_pg, config=None):
                 db.execute("SELECT u FROM local_sync LIMIT 1")
             return jsonify(ok=data["id"]==env.get("LEGACY_BOT_ID"))
         if data["op"]=="sync":
-            snap=data["snapshot"]
-            if not classroom_device.valid_snapshot(snap) or data["mode"] not in ("personal","shared"):
+            raw = data["snapshot"]
+            print("Sync counts",len(raw.get("tasks") or []),len(raw.get("attendance") or []))
+            snap=bridge_snapshot(raw)
+            if data["mode"] not in ("personal","shared"):
                 abort(400)
             class Mirror(Bot):
                 def enqueue(self,u,event,text,task=None,targets=None):
@@ -318,7 +348,7 @@ def make_app(connect=connect_pg, config=None):
                     if not row:
                         continue
                     uid=row[0]
-                    if data.get("empty"):
+                    if data.get("empty") and data["snapshot"]["tasks"] == []:
                         for k, in db.execute("SELECT k FROM tasks WHERE u=? AND done=0",(uid,)).fetchall():
                             bot.cancel(uid,k)
                         db.execute("UPDATE tasks SET done=1 WHERE u=?",(uid,))
