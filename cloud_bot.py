@@ -1,5 +1,6 @@
 """Stateless Telegram endpoint and periodic Classroom checks."""
 import hmac
+import time
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -133,8 +134,20 @@ def monitor():
         if not row:
             return
         state = json.loads(row["data"])
+        minute = int(time.time() // 60)
+        if state.get("_scan_minute") == minute:
+            return
         scan(state)
+        state["_scan_minute"] = minute
         conn.execute("UPDATE reminder_state SET data=? WHERE id=1", (json.dumps(state),))
+
+
+def relay_tick(signature, minute):
+    key = os.getenv("ITATS_BRIDGE_SECRET", "")
+    if len(key) < 32 or not signature:
+        return False
+    expected = hmac.digest(key.encode(), f"attendance:{minute}".encode(), "sha256").hex()
+    return hmac.compare_digest(signature.encode(), expected.encode())
 
 
 class Endpoint(BaseHTTPRequestHandler):
@@ -144,7 +157,8 @@ class Endpoint(BaseHTTPRequestHandler):
         secret = os.getenv("CRON_SECRET" if self.scheduled else "WEBHOOK_SECRET")
         header = "Authorization" if self.scheduled else "X-Telegram-Bot-Api-Secret-Token"
         prefix = "Bearer " if self.scheduled else ""
-        if not secret or not hmac.compare_digest(self.headers.get(header, "").encode(), (prefix + secret).encode()):
+        authorized = secret and hmac.compare_digest(self.headers.get(header, "").encode(), (prefix + secret).encode())
+        if not authorized and not (self.scheduled and relay_tick(self.headers.get("X-Reminder-Tick"), int(time.time() // 60))):
             return self.send_error(403)
         if not os.getenv("REMINDER_DATABASE_URL") or not bot.ADMIN_CHAT_ID:
             return self.send_error(503)

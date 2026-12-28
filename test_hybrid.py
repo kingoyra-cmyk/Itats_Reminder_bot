@@ -215,6 +215,23 @@ class Hybrid(unittest.TestCase):
         self.wa(op="ack",results=[dict(item,ok=True)])
         self.assertEqual(self.bot.q("select count(*) from queue where state='sent'").fetchone()[0],2)
 
+    def test_relay_clock(self):
+        self.env["ITATS_BRIDGE_SECRET"]="s"*40
+        with patch("hybrid_backend.time.time",return_value=3600):
+            for _ in range(2):
+                self.wa(op="pull",ready=False)
+            self.assertEqual(self.post.call_count,1)
+            import os
+            with patch.dict(os.environ,TELEGRAM_BOT_TOKEN="mock",TELEGRAM_CHAT_ID="11",ITATS_BRIDGE_SECRET="s"*40):
+                import cloud_bot
+                signature=self.post.call_args.kwargs["headers"]["X-Reminder-Tick"]
+                self.assertTrue(cloud_bot.relay_tick(signature,60))
+                self.assertFalse(cloud_bot.relay_tick(signature,61))
+                self.assertFalse(cloud_bot.relay_tick("",60))
+        with patch("hybrid_backend.time.time",return_value=15*3600):
+            self.wa(op="pull",ready=False)
+            self.assertEqual(self.post.call_count,1)
+
     def test_wa_retry(self):
         self.pair()
         with self.bot.db:

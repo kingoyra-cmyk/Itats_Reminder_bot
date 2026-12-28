@@ -368,6 +368,29 @@ def make_app(connect=connect_pg, config=None):
                     flush(db)
         return "ok"
 
+    def tick_if_due(db):
+        # Claim once per WIB minute. Release the transaction before calling
+        # the main monitor, which calls this app back to save its snapshot.
+        now = time.time()
+        minute = int(now // 60)
+        key = env.get("ITATS_BRIDGE_SECRET", "")
+        if len(key) < 32 or not 6 <= (minute // 60 + 7) % 24 < 21:
+            return
+        with db:
+            row = db.execute("SELECT value FROM admin_config WHERE name='monitor_minute'").fetchone()
+            if row and row[0] == str(minute):
+                return
+            pulse(db, "monitor_minute", minute)
+        signature = hmac.digest(key.encode(), f"attendance:{minute}".encode(), "sha256").hex()
+        try:
+            res = requests.post("https://itats-reminder.vercel.app/api/monitor",
+                                headers={"X-Reminder-Tick":signature}, timeout=10, allow_redirects=False)
+            if res.status_code != 200:
+                app.logger.warning("Monitor returned %s", res.status_code)
+        except requests.RequestException:
+            app.logger.warning("Monitor unavailable")
+        Bot(db,env["REMINDER_KEY"].encode(),env["ADMIN_TG"]).poll(fetch,now,batch=4)
+
     @app.post("/hooks/wa")
     def wa():
         guard("WA_RELAY_SECRET")
@@ -397,7 +420,12 @@ def make_app(connect=connect_pg, config=None):
                                    (time.time(),)).fetchone()
             if pending:
                 flush(db,1)
-            return jsonify(items=claim(db,"wa",5) if data.get("ready") is True else [])
+            ready = data.get("ready") is True
+            items = claim(db,"wa",5) if ready else []
+            if not items and not pending:
+                tick_if_due(db)
+                items = claim(db,"wa",5) if ready else []
+            return jsonify(items=items)
 
     @app.post("/hooks/monitor")
     def monitor():
@@ -410,4 +438,3 @@ def make_app(connect=connect_pg, config=None):
             flush(db)
         return "ok"
     return app
-
