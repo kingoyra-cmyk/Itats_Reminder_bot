@@ -147,12 +147,12 @@ class Bot:
                 else:
                     self.sync(u, result, now)
                 hour = datetime.fromtimestamp(now, WIB).hour
-                delay = 1800 if hour < 6 else 600 if hour >= 21 else 300
+                delay = 1800 if hour < 6 else 600 if hour >= 21 else 60
                 if self.q(
                     "SELECT 1 FROM tasks WHERE u=? AND done=0 AND due BETWEEN ? AND ?",
                     (u, now, now + 21600),
                 ).fetchone():
-                    delay = 300
+                    delay = min(delay, 300)
             except Expired:
                 with self.db:
                     self.q("UPDATE users SET session=NULL WHERE id=?", (u,))

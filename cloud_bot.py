@@ -1,5 +1,6 @@
 """Stateless Telegram endpoint and periodic Classroom checks."""
 import hmac
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -31,6 +32,28 @@ def scan(state):
         list(pool.map(check, users))
 
 
+def deliver_alert(old, targets, text, event):
+    """Retry only recipients still eligible at the next scan."""
+    attempts = old.setdefault("attempts", {}).setdefault(event, {})
+    history = old.setdefault("telegram_history", [])
+    complete = True
+    for target in dict.fromkeys(targets):
+        key = str(target)
+        prior = attempts.get(key, 0)
+        if prior == -1 or prior >= 3:
+            continue
+        ok = bot.send_message(target, text, "")
+        attempt = prior + 1
+        attempts[key] = -1 if ok else attempt
+        status = "sent" if ok else "failed" if attempt == 3 else "retry"
+        history.append(dict(at=datetime.now(timezone.utc).isoformat(), target=key,
+                            event=event, attempt=attempt, status=status))
+        del history[:-500]
+        if status == "retry":
+            complete = False
+    return complete
+
+
 def check_account(user, state, today, shared=()):
     uid = user["chat_id"]
     old = state.setdefault(str(uid), {})
@@ -45,9 +68,10 @@ def check_account(user, state, today, shared=()):
             elif target!=uid and main_link.mode(current)=="shared":
                 result.append(target)
         return result
-    def alert(text):
-        delivered=[bot.send_message(target,text,"") for target in recipients()]
-        return any(delivered) or not delivered
+    if old.get("day") != today:
+        old.update(day=today, sent=[], attempts={}, detected={})
+    def alert(text, event):
+        return deliver_alert(old, recipients(), text, event)
     session = user["session_cookie"]
     xsrf = user.get("xsrf_token") or ""
     extra = (user.get("cf_clearance") or "", user.get("user_agent") or "")
@@ -69,7 +93,13 @@ def check_account(user, state, today, shared=()):
             message = f"{count} tugas belum selesai.\n{beban_tugas(count)}\n{deadlines}\n{service.ENDPOINT_HOME}"
         elif prev and count == 0:
             message = "Semua tugas sudah selesai."
-        if not message or alert(message):
+        task_event = "tasks:" + hashlib.sha256(json.dumps([count,sorted(labels)]).encode()).hexdigest()
+        attempts = old.setdefault("attempts", {})
+        for key in list(attempts):
+            if key.startswith("tasks:") and key != task_event:
+                del attempts[key]
+        if not message or alert(message, task_event):
+            attempts.pop(task_event, None)
             old["count"] = count
             if labels or not count:
                 old["labels"] = sorted(labels)
@@ -85,13 +115,15 @@ def check_account(user, state, today, shared=()):
                     main_link.bridge(dict(op="sync",mode=kind,targets=addresses,snapshot=snapshot,empty=count==0))
                 except ConnectionError:
                     print("Sinkronisasi WhatsApp tertunda.")
-    if old.get("day") != today:
-        old.update(day=today, sent=[])
+    now = datetime.now(timezone.utc).isoformat()
+    old["last_check"] = dict(at=now, ok=classes is not None)
     for item in classes or []:
         key = f"{item['mata_kuliah']} sampai {item['batas']}"
+        detected = old.setdefault("detected", {}).setdefault(key, {"first_seen": now})
+        detected.update(last_seen=now, present=item["sudah_hadir"])
         if item["sudah_hadir"] or key in old["sent"]:
             continue
-        if alert("Presensi dibuka untuk " + key):
+        if alert("Presensi dibuka untuk " + key, "attendance:" + key):
             old["sent"].append(key)
 
 

@@ -2,7 +2,12 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "schedules": {
     "classroom": {
-      "schedule": "*/15 * * * *",
+      "schedule": "* 0-13,23 * * *",
+      "path": "/api/monitor",
+      "requestMethod": "POST"
+    },
+    "classroom-night": {
+      "schedule": "*/15 14-22 * * *",
       "path": "/api/monitor",
       "requestMethod": "POST"
     }

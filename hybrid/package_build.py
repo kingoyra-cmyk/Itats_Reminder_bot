@@ -30,7 +30,8 @@ document.getElementById('telegramSetup').onclick=async function(){
     (web/"vercel.json").write_text(json.dumps({
         "framework":"flask",
         "functions":{"app.py":{"maxDuration":300,"includeFiles":"admin_panel.html"}},
-        "schedules":{"classroom":{"schedule":"*/15 * * * *","path":"/hooks/monitor","requestMethod":"POST"}}
+        "schedules":{name:dict(spec,path="/hooks/monitor")
+                     for name,spec in json.loads((root/"vercel.json").read_text())["schedules"].items()}
     },indent=2))
     for name in ("bridge.mjs","package-lock.json","package.json"):
         shutil.copyfile(root/"alpha"/name,wa/name)
@@ -54,4 +55,3 @@ if __name__=="__main__":
             with ZipFile(root/"hybrid"/(d.name+".zip"),"w",ZIP_DEFLATED) as z:
                 for f in d.rglob("*"):
                     if f.is_file(): z.write(f,f.relative_to(d).as_posix())
-

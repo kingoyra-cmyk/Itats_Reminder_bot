@@ -43,6 +43,21 @@ class Main(unittest.TestCase):
         self.send("/status")
         self.assertNotIn("private",str(self.link.call_args))
 
+    def test_partial_retry(self):
+        with patch.dict(os.environ,TELEGRAM_BOT_TOKEN="mock",TELEGRAM_CHAT_ID="11"):
+            import cloud_bot as c
+            with patch.object(c.bot,"send_message",side_effect=[True,False,True]) as send:
+                old={}
+                for finished in (False,True):
+                    self.assertEqual(c.deliver_alert(old,[11,12],"demo","attendance:demo"),finished)
+                self.assertEqual([x.args[0] for x in send.call_args_list],[11,12,12])
+                self.assertEqual([x["status"] for x in old["telegram_history"]],["sent","retry","sent"])
+            with patch.object(c.bot,"send_message",return_value=False) as send:
+                for _ in range(5):
+                    c.deliver_alert(old,[12],"demo","attendance:second")
+                self.assertEqual(send.call_count,3)
+                self.assertEqual(old["telegram_history"][-1]["status"],"failed")
+
     def test_monitor(self):
         with patch.dict(os.environ,TELEGRAM_BOT_TOKEN="mock",TELEGRAM_CHAT_ID="11",ITATS_BRIDGE_SECRET="mock"):
             import cloud_bot as c

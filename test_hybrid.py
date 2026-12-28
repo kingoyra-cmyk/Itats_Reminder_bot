@@ -215,6 +215,19 @@ class Hybrid(unittest.TestCase):
         self.wa(op="ack",results=[dict(item,ok=True)])
         self.assertEqual(self.bot.q("select count(*) from queue where state='sent'").fetchone()[0],2)
 
+    def test_wa_retry(self):
+        self.pair()
+        with self.bot.db:
+            self.bot.q("INSERT INTO queue(u,event,ch,addr,body) VALUES(1,'demo','wa','55123@lid','demo')")
+        item,=self.wa(op="pull",ready=True)["items"]
+        self.wa(op="ack",results=[dict(item,ok=False)])
+        self.assertFalse(self.wa(op="pull",ready=True)["items"])
+        with patch("hybrid_backend.time.time",return_value=time.time()+61):
+            again,=self.wa(op="pull",ready=True)["items"]
+            self.assertEqual(again["attempt"],2)
+            self.wa(op="ack",results=[dict(again,ok=True)])
+        self.assertEqual(self.bot.q("select state from queue where event='demo'").fetchone()[0],"sent")
+
     def test_scheduled_host(self):
         headers={"Authorization":"Bearer "+self.env["CRON_SECRET"]}
         for host,status in [("build.example.org",200),("unknown.example.org",400)]:
@@ -254,4 +267,3 @@ class Hybrid(unittest.TestCase):
         self.telegram(self.telegram("/broadcastwa info").splitlines()[-1])
         self.telegram("/pause")
         self.assertFalse(self.wa(op="pull",ready=True)["items"])
-
