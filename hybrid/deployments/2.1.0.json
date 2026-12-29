@@ -1,0 +1,129 @@
+{
+  "release": "2.1.0",
+  "releaseNotes": "5aca0cd05a1b7104d3034bbca2300e769fd0a70e",
+  "method": "Vercel production rebuild, preserving CLI source. Not a Git checkout.",
+  "deployments": [
+    {
+      "project": "itats-reminder",
+      "previous": "dpl_7Q3LpcUEvEJRyiLuT4HVqs45JtBx",
+      "deployment": "dpl_5Cxpq1hyyd1xE127Gps19ZCHjTrt",
+      "sourceFiles": [
+        {
+          "path": "src/api/monitor.py",
+          "uid": "34bbba9d5020d4153d75ae11980a2e22e458d430"
+        },
+        {
+          "path": "src/api/telegram.py",
+          "uid": "07a692d8693150ffad572c5b1316d767ec89d03d"
+        },
+        {
+          "path": "src/bot_multi.py",
+          "uid": "baa372914bd504a030fdbf135fc53bac9a1f009b"
+        },
+        {
+          "path": "src/cloud_bot.py",
+          "uid": "2dc0a407b5de211bafa16dd0b5ae1ff7353e871d"
+        },
+        {
+          "path": "src/database.py",
+          "uid": "29ea242e429e255fc86fd3be6815483f80429478"
+        },
+        {
+          "path": "src/fuzzy.py",
+          "uid": "3e4cd19c0a3d974c206cc3eafd8bbb67fefa965c"
+        },
+        {
+          "path": "src/index.html",
+          "uid": "5d64a6f8ab40f8ee35abe17cb45b99fb8976c8c2"
+        },
+        {
+          "path": "src/itats_service.py",
+          "uid": "55dcd2a53be16d638ff0dc87e3e792aba75597a7"
+        },
+        {
+          "path": "src/main_link.py",
+          "uid": "5b4404caf9539b20410a30d811b5eb866f18ee79"
+        },
+        {
+          "path": "src/requirements.txt",
+          "uid": "c023557427dd82c05cb771c6e2a7cfafa09cf36b"
+        },
+        {
+          "path": "src/telegram_menu.py",
+          "uid": "cd72ff6a92850fef47ff73dfe4681781d5bdd3aa"
+        },
+        {
+          "path": "src/vercel.json",
+          "uid": "dd49eeb1a69fb2adab33275115a3d7f3b9232b58"
+        }
+      ]
+    },
+    {
+      "project": "itats-reminder-v2",
+      "previous": "dpl_4RGp4JxTdoNSRCnw4jRehbz2dK3g",
+      "deployment": "dpl_Bh7YVMH2P4EYeM2oAooRLhptXuFv",
+      "sourceFiles": [
+        {
+          "path": "src/admin_panel.html",
+          "uid": "799f5048f2c124118607a17a119ad9141d4993ee"
+        },
+        {
+          "path": "src/admin_panel.py",
+          "uid": "3710cdf9af3983af33bf589fc07e921e7c36e0bd"
+        },
+        {
+          "path": "src/alpha/AI_Reminder.py",
+          "uid": "2c1b4dd753e27de937bbef701f04c058ef553b63"
+        },
+        {
+          "path": "src/alpha/v2/__init__.py",
+          "uid": "fceac4bea68f74e4de1a78beee30fb667008cdca"
+        },
+        {
+          "path": "src/alpha/v2/core.py",
+          "uid": "cce759c3642561c99e93ca8694df4fadc3ec3e1a"
+        },
+        {
+          "path": "src/alpha/v2/priority.py",
+          "uid": "3be50c6c692cea4288a9af175c2a22ccb207683d"
+        },
+        {
+          "path": "src/app.py",
+          "uid": "8cc1cab665cff695fdd4805e2e63a1028923beeb"
+        },
+        {
+          "path": "src/classroom_device.py",
+          "uid": "7a2b45afd1cbf201eccee14d32da64920b0436d0"
+        },
+        {
+          "path": "src/fuzzy.py",
+          "uid": "3e4cd19c0a3d974c206cc3eafd8bbb67fefa965c"
+        },
+        {
+          "path": "src/hybrid_backend.py",
+          "uid": "0805d6abf391a1d00e29252969de5a2562128403"
+        },
+        {
+          "path": "src/itats_service.py",
+          "uid": "d2e95c115732350b639816f57b9106fc2ae31e30"
+        },
+        {
+          "path": "src/requirements.txt",
+          "uid": "64b0356ffd9d521ecc441b9d0d2a570062090ac9"
+        },
+        {
+          "path": "src/telegram_view.py",
+          "uid": "fd3353b05f8fe15d58c59689d45a6cb4f8ebf577"
+        },
+        {
+          "path": "src/vercel.json",
+          "uid": "dbd88da6e2b0062f0f6f028ea5ec24c85d99667d"
+        },
+        {
+          "path": "src/whatsapp.py",
+          "uid": "43b1c4ce898b441ebe5e321d964f54cba411ac9c"
+        }
+      ]
+    }
+  ]
+}
