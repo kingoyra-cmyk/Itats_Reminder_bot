@@ -102,7 +102,6 @@ class Hybrid(unittest.TestCase):
         self.wa(op="command",addr="55123@lid",text="/taut "+code,id="1")
         code=self.post.call_args.kwargs["json"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[-1]
         self.assertIn("terhubung",self.telegram("/konfirmasiwa "+code))
-        self.telegram("/ikut")
 
     def callback(self,data,uid=123):
         cb={"id":"q","from":{"id":uid},"message":{"message_id":7,"chat":{"id":uid,"type":"private"}},"data":data}
@@ -213,7 +212,7 @@ class Hybrid(unittest.TestCase):
         self.assertEqual(item["addr"],"55123@lid")
         self.assertFalse(self.wa(op="pull",ready=True)["items"])
         self.wa(op="ack",results=[dict(item,ok=True)])
-        self.assertEqual(self.bot.q("select count(*) from queue where state='sent'").fetchone()[0],2)
+        self.assertEqual(self.bot.q("select count(*) from queue where state='sent'").fetchone()[0],3)
 
     def test_long_attendance_history(self):
         self.main_cmd("/start")

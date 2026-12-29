@@ -79,7 +79,7 @@ def format_telegram(db, msg, answer):
             "• /prioritas – Lihat urutan prioritas tugas",
             "• /fuzzy 5 6 – Simulasikan 5 tugas dengan sisa 6 jam",
             "",
-            "📢 /ikut untuk menerima pengumuman · /stop untuk berhenti",
+            "📢 Pengumuman otomatis untuk akun baru · /stop untuk berhenti · /ikut untuk kembali",
         ])
     now = datetime.now(WIB)
     tasks, _, attendance = answer.rpartition("\n\n")

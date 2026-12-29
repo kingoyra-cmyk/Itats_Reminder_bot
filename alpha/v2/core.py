@@ -25,7 +25,7 @@ class Bot:
         self.db.executescript("""
         PRAGMA foreign_keys=ON;
         CREATE TABLE IF NOT EXISTS users(
-          id INTEGER PRIMARY KEY,tg TEXT UNIQUE,wa TEXT UNIQUE,consent INTEGER DEFAULT 0,
+          id INTEGER PRIMARY KEY,tg TEXT UNIQUE,wa TEXT UNIQUE,consent INTEGER DEFAULT 1,
           paused INTEGER DEFAULT 0,session BLOB,next REAL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS links(code TEXT PRIMARY KEY,u INTEGER UNIQUE,until REAL,wa TEXT);
         CREATE TABLE IF NOT EXISTS tasks(u INTEGER,k TEXT,name TEXT,due INTEGER,done INTEGER,
@@ -388,4 +388,4 @@ class Bot:
                             ("bc:" + arg,),
                         ).fetchall()
                     )
-            return "ITATS Reminder · /cek /presensi /tugas /nilai /status /hubungkanwa /putuswa /pause /resume /logout\n/ikut untuk menerima pengumuman admin · /stop untuk berhenti. Jangan kirim cookie di chat."
+            return "ITATS Reminder · /cek /presensi /tugas /nilai /status /hubungkanwa /putuswa /pause /resume /logout\nPengumuman otomatis untuk akun baru · /stop untuk berhenti · /ikut untuk kembali. Jangan kirim cookie di chat."
