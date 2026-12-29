@@ -231,6 +231,25 @@ class Hybrid(unittest.TestCase):
         self.assertEqual(result,dict(tasks=[],attendance=[item]))
         self.assertIsNone(bridge_snapshot(dict(tasks=[],attendance=[{}]))["attendance"])
 
+    def test_separate_tick(self):
+        self.env["ITATS_BRIDGE_SECRET"]="s"*40
+        with patch("hybrid_backend.time.time",return_value=3600):
+            self.wa(op="pull",ready=True,separateTick=True)
+            self.post.assert_not_called()
+            self.wa(op="tick")
+            self.wa(op="tick")
+            self.assertEqual(self.post.call_count,1)
+
+    def test_batch_history(self):
+        self.main_cmd("/start")
+        rows=[dict(mata_kuliah=str(i),batas="09.00",sudah_hadir=True) for i in range(299)]
+        rows.append(dict(mata_kuliah="AI",batas="09.00",sudah_hadir=False))
+        snap=dict(tasks=[],attendance=rows)
+        for _ in range(2):
+            r=self.main_request(op="sync",snapshot=snap,targets=["123"],mode="shared")
+            self.assertEqual(r.status_code,200)
+        self.assertEqual(self.bot.q("SELECT summary FROM attendance").fetchone()[0],"AI sampai 09.00")
+
     def test_relay_clock(self):
         self.env["ITATS_BRIDGE_SECRET"]="s"*40
         with patch("hybrid_backend.time.time",return_value=3600):

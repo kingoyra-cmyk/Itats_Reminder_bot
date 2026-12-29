@@ -78,16 +78,19 @@ class Bot:
 
     def sync(self, u, items, now):
         with self.db:
+            existing = {k:(due,done,rev,name) for k,due,done,rev,name in self.q(
+                "SELECT k,due,done,revision,name FROM tasks WHERE u=?", (u,)
+            ).fetchall()}
             for item in items:
                 k = str(item["id"])
                 if not k or len(k) > 150 or any(i.isspace() for i in k):
                     raise ValueError("ID tugas tidak valid")
                 due = int(item["due"])
                 name = str(item["name"])[:220]
-                old = self.q(
-                    "SELECT due,done,revision FROM tasks WHERE u=? AND k=?", (u, k)
-                ).fetchone()
+                old = existing.get(k)
                 done = int(bool(item.get("submitted", False)))
+                if old and (old[0], old[1], old[3]) == (due, done, name):
+                    continue
                 changed = old and (due != old[0] or done != old[1])
                 rev = old[2] + int(bool(changed)) if old else 1
                 self.q(
@@ -96,6 +99,7 @@ class Bot:
                    done=excluded.done,noticed=CASE WHEN tasks.revision<>excluded.revision THEN excluded.noticed ELSE tasks.noticed END,revision=excluded.revision""",
                     (u, k, name, due, done, rev, now),
                 )
+                existing[k] = (due,done,rev,name)
                 if changed or done:
                     self.cancel(u, k)
                 if not done and due > now and (not old or changed):
@@ -117,14 +121,19 @@ class Bot:
             return
         with self.db:
             pending = []
+            completed = []
             for item in classes:
                 label = f"{item['mata_kuliah']} sampai {item['batas']}"
                 event = json.dumps(["attendance", day, label])
                 if item["sudah_hadir"]:
-                    self.q("UPDATE queue SET state='cancel' WHERE u=? AND event=? AND state='ready'", (u,event))
+                    completed.append(event)
                 else:
                     pending.append(label)
                     self.enqueue(u, event, "Presensi dibuka untuk " + label)
+            for start in range(0,len(completed),300):
+                group = completed[start:start+300]
+                markers = ",".join("?" for _ in group)
+                self.q(f"UPDATE queue SET state='cancel' WHERE u=? AND state='ready' AND event IN ({markers})", (u,*group))
             summary = "\n".join(pending) or "Tidak ada presensi tertunda."
             self.q("INSERT INTO attendance VALUES(?,?,?) ON CONFLICT(u) DO UPDATE SET day=excluded.day,summary=excluded.summary", (u,day,summary))
 

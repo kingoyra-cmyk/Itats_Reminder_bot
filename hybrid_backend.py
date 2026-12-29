@@ -338,21 +338,22 @@ def make_app(connect=connect_pg, config=None):
             class Mirror(Bot):
                 def enqueue(self,u,event,text,task=None,targets=None):
                     super().enqueue(u,event,text,task,self.recipients(u,"wa"))
-            with closing(connect()) as db,db:
+            with closing(connect()) as db:
                 bot=Mirror(db,env["REMINDER_KEY"].encode(),env["ADMIN_TG"])
                 for addr in data["targets"]:
-                    if origin(db,addr)!=data["mode"]:
-                        continue
-                    row=db.execute("""SELECT id FROM users WHERE tg=? AND paused=0 AND session IS NULL
-                        AND NOT EXISTS(SELECT 1 FROM local_sync WHERE u=users.id AND device_hash IS NOT NULL)""",(addr,)).fetchone()
-                    if not row:
-                        continue
-                    uid=row[0]
-                    if data.get("empty") and data["snapshot"]["tasks"] == []:
-                        for k, in db.execute("SELECT k FROM tasks WHERE u=? AND done=0",(uid,)).fetchall():
-                            bot.cancel(uid,k)
-                        db.execute("UPDATE tasks SET done=1 WHERE u=?",(uid,))
-                    bot.apply_snapshot(uid,snap,time.time())
+                    with db:
+                        if origin(db,addr)!=data["mode"]:
+                            continue
+                        row=db.execute("""SELECT id FROM users WHERE tg=? AND paused=0 AND session IS NULL
+                            AND NOT EXISTS(SELECT 1 FROM local_sync WHERE u=users.id AND device_hash IS NOT NULL)""",(addr,)).fetchone()
+                        if not row:
+                            continue
+                        uid=row[0]
+                        if data.get("empty") and data["snapshot"]["tasks"] == []:
+                            for k, in db.execute("SELECT k FROM tasks WHERE u=? AND done=0",(uid,)).fetchall():
+                                bot.cancel(uid,k)
+                            db.execute("UPDATE tasks SET done=1 WHERE u=?",(uid,))
+                        bot.apply_snapshot(uid,snap,time.time())
             return jsonify(ok=True)
         if data["op"]!="command" or data["mode"] not in ("shared","device","personal") or not re.fullmatch("[1-9][0-9]{0,17}",data["tg"]):
             abort(400)
@@ -414,7 +415,7 @@ def make_app(connect=connect_pg, config=None):
         signature = hmac.digest(key.encode(), f"attendance:{minute}".encode(), "sha256").hex()
         try:
             res = requests.post("https://itats-reminder.vercel.app/api/monitor",
-                                headers={"X-Reminder-Tick":signature}, timeout=10, allow_redirects=False)
+                                headers={"X-Reminder-Tick":signature}, timeout=25, allow_redirects=False)
             if res.status_code != 200:
                 app.logger.warning("Monitor returned %s", res.status_code)
         except requests.RequestException:
@@ -426,6 +427,9 @@ def make_app(connect=connect_pg, config=None):
         guard("WA_RELAY_SECRET")
         data=request.get_json()
         with closing(connect()) as db:
+            if data.get("op")=="tick":
+                tick_if_due(db)
+                return jsonify(ok=True)
             if data.get("op")=="command":
                 jid=data.get("addr","")
                 if not re.fullmatch(r"[0-9]{3,24}@(s\.whatsapp\.net|lid)",jid) or not data.get("id") or not data.get("text"):
@@ -452,7 +456,7 @@ def make_app(connect=connect_pg, config=None):
                 flush(db,1)
             ready = data.get("ready") is True
             items = claim(db,"wa",5) if ready else []
-            if not items and not pending:
+            if not items and not pending and not data.get("separateTick"):
                 tick_if_due(db)
                 items = claim(db,"wa",5) if ready else []
             return jsonify(items=items)
