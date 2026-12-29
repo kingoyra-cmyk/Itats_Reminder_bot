@@ -1,4 +1,6 @@
-# ITATS Reminder
+# ITATS Reminder 2.1
+
+[Catatan rilis 2.1](RELEASE_2.1.md)
 
 Bot pengingat tugas dan presensi Classroom ITATS melalui Telegram dan WhatsApp.
 Gunakan \`/start\` untuk memulai, \`/cek\` untuk tugas dan presensi, serta \`/help\` untuk panduan.
