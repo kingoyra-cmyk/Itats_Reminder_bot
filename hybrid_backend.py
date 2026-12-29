@@ -33,6 +33,7 @@ def connect_pg():
             self.conn=psycopg.connect(os.environ["V2_DATABASE_URL"],sslmode="require",
                 prepare_threshold=None,connect_timeout=8,row_factory=rows,autocommit=True)
             self.stack=[]
+            self.mirror_sync=False
         def __enter__(self):
             tx=self.conn.transaction()
             tx.__enter__()
@@ -40,7 +41,12 @@ def connect_pg():
             if len(self.stack)==1:
                 self.conn.execute("SET LOCAL search_path TO itats_v2")
                 self.conn.execute("SET LOCAL lock_timeout TO '5s'")
-                self.conn.execute("SELECT pg_advisory_xact_lock(23981012)")
+                # Mirrors can run concurrently for different users. All other
+                # transactions retain the original exclusive coordination lock.
+                if self.mirror_sync:
+                    self.conn.execute("SELECT pg_advisory_xact_lock_shared(23981012)")
+                else:
+                    self.conn.execute("SELECT pg_advisory_xact_lock(23981012)")
             return self
         def __exit__(self,*exc):
             return self.stack.pop().__exit__(*exc)
@@ -339,13 +345,17 @@ def make_app(connect=connect_pg, config=None):
                 def enqueue(self,u,event,text,task=None,targets=None):
                     super().enqueue(u,event,text,task,self.recipients(u,"wa"))
             with closing(connect()) as db:
+                lock_row=""
+                if hasattr(db,"mirror_sync"):
+                    db.mirror_sync=True
+                    lock_row=" FOR UPDATE OF users"
                 bot=Mirror(db,env["REMINDER_KEY"].encode(),env["ADMIN_TG"])
                 for addr in data["targets"]:
                     with db:
                         if origin(db,addr)!=data["mode"]:
                             continue
                         row=db.execute("""SELECT id FROM users WHERE tg=? AND paused=0 AND session IS NULL
-                            AND NOT EXISTS(SELECT 1 FROM local_sync WHERE u=users.id AND device_hash IS NOT NULL)""",(addr,)).fetchone()
+                            AND NOT EXISTS(SELECT 1 FROM local_sync WHERE u=users.id AND device_hash IS NOT NULL)"""+lock_row,(addr,)).fetchone()
                         if not row:
                             continue
                         uid=row[0]
