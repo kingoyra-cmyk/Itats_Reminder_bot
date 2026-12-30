@@ -76,7 +76,7 @@ class Bot:
             (u, k),
         )
 
-    def sync(self, u, items, now):
+    def sync(self, u, items, now, *, notify=True):
         with self.db:
             existing = {k:(due,done,rev,name) for k,due,done,rev,name in self.q(
                 "SELECT k,due,done,revision,name FROM tasks WHERE u=?", (u,)
@@ -102,7 +102,7 @@ class Bot:
                 existing[k] = (due,done,rev,name)
                 if changed or done:
                     self.cancel(u, k)
-                if not done and due > now and (not old or changed):
+                if notify and not done and due > now and (not old or changed):
                     kind = "Tugas baru" if not old else "Pembaruan tugas"
                     self.enqueue(
                         u,
@@ -114,7 +114,15 @@ class Bot:
     def apply_snapshot(self, u, result, now):
         if result.get("refresh"):
             self.connect(u, result["refresh"])
-        self.sync(u, result["tasks"], now)
+        local_feed = type(self) is Bot and self.q(
+            "SELECT 1 FROM users JOIN admin_config ON name='main:' || tg WHERE id=? AND value='device'", (u,)
+        ).fetchone()
+        self.sync(u, result["tasks"], now, notify=not local_feed)
+        if local_feed:
+            from smart_reminder import schedule
+            with self.db:
+                who = self.q("SELECT value FROM admin_config WHERE name=?", ("greet:"+str(u),)).fetchone()
+                schedule(self, u, result, now, who[0] if who else "", len(result["tasks"]))
         day = datetime.fromtimestamp(now, WIB).date().isoformat()
         classes = result.get("attendance")
         if classes is None:
@@ -129,7 +137,8 @@ class Bot:
                     completed.append(event)
                 else:
                     pending.append(label)
-                    self.enqueue(u, event, "Presensi dibuka untuk " + label)
+                    if not local_feed:
+                        self.enqueue(u, event, "Presensi dibuka untuk " + label)
             for start in range(0,len(completed),300):
                 group = completed[start:start+300]
                 markers = ",".join("?" for _ in group)
@@ -180,7 +189,9 @@ class Bot:
         with self.db:
             for u, k, name, due, d, e, p, rev in self.q(
                 """SELECT u,k,name,due,difficulty,estimate,progress,revision
-                 FROM tasks JOIN users ON users.id=u WHERE done=0 AND paused=0 AND due>? AND noticed<=?""",
+                 FROM tasks JOIN users ON users.id=u WHERE done=0 AND paused=0 AND due>? AND noticed<=?
+                AND (k LIKE 'manual-%' OR NOT EXISTS
+                    (SELECT 1 FROM admin_config WHERE name='smart:' || users.id))""",
                 (now, now - 1800),
             ):
                 h = (due - now) / 3600

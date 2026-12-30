@@ -1,0 +1,152 @@
+import unittest
+from datetime import datetime
+from unittest.mock import patch
+import smart_reminder as sr
+import test_hybrid
+
+
+class Cases(unittest.TestCase):
+    setUp = test_hybrid.Hybrid.setUp
+    main_cmd = test_hybrid.Hybrid.main_cmd
+    main_request = test_hybrid.Hybrid.main_request
+    wa = test_hybrid.Hybrid.wa
+
+    def start(self, hour=8, minute=0):
+        self.main_cmd("/start",mode="personal")
+        with self.bot.db:
+            self.bot.q("UPDATE users SET wa='77777@lid' WHERE tg='123'")
+        self.base = int(datetime(2032,1,10,hour,minute,tzinfo=sr.WIB).timestamp())
+        self.snap = dict(attendance=[],tasks=[])
+        self.payload = dict(op="sync",targets=["123"],mode="personal",snapshot=self.snap,
+                            smart_names={"123":"Nia"},empty=True)
+
+    def sync(self, minutes):
+        self.now=self.base+minutes*60
+        with patch("hybrid_backend.time.time",return_value=self.now):
+            res=self.main_request(**self.payload)
+            self.assertEqual(res.status_code,200)
+            self.assertEqual(res.json["smart_handled"],["123"])
+            return self.wa(op="pull",ready=True)["items"]
+
+    def pending(self,minutes):
+        due=datetime.fromtimestamp(self.base+minutes*60,sr.WIB)
+        self.snap["attendance"]=[dict(mata_kuliah="PBO",batas=due.strftime("%d-%m-%Y, %H:%M WIB"),sudah_hadir=False)]
+
+    def check_once(self, minutes, phrase):
+        item,=self.sync(minutes)
+        self.assertIn(phrase,item["text"])
+        self.assertIn("Halo, Nia!",item["text"])
+        self.wa(op="ack",results=[dict(item,ok=True)])
+        self.assertFalse(self.sync(minutes))
+        with self.bot.db:
+            self.bot.q("UPDATE queue SET state='sent' WHERE ch='tg' AND state='ready'")
+
+    def test_attendance(self):
+        self.start()
+        self.pending(300)
+        for t,phrase in [(0,"DIBUKA"),(60,"4 jam"),(180,"2 jam"),(240,"1 jam"),(270,"30 menit"),(290,"10 menit")]:
+            self.check_once(t,phrase)
+        self.assertFalse(self.sync(300))
+        self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE state='sent'").fetchone()[0],12)
+
+    def test_update_then_done(self):
+        self.start()
+        self.pending(100)
+        self.check_once(0,"PBO")
+        self.pending(220)
+        self.check_once(1,"Batas berubah")
+        self.snap["attendance"][0]["sudah_hadir"]=True
+        self.assertFalse(self.sync(80))
+
+    def test_quiet_and_urgent(self):
+        self.start(22,10)
+        self.pending(90)
+        self.assertFalse(self.sync(0))
+        self.check_once(30,"1 jam")
+        self.check_once(60,"30 menit")
+        self.check_once(80,"10 menit")
+
+    def test_tasks(self):
+        self.start()
+        self.payload["empty"]=False
+        task=dict(id="a"*12,name="Bisnis - Proposal",due=self.base+5*86400,submitted=False)
+        self.snap["tasks"]=[task]
+        for t in (0,1440,2880,4320,5760,7140):
+            self.check_once(t,"Proposal")
+        task["submitted"]=True
+        self.assertFalse(self.sync(7141))
+
+    def test_count_only(self):
+        self.start(23)
+        self.payload.update(empty=False,task_summary=dict(count=2,revision="a"*24))
+        self.assertFalse(self.sync(0))
+        self.check_once(420,"2 Tugas")
+        self.assertFalse(self.sync(421))
+        self.check_once(1860,"2 Tugas")
+        self.payload["empty"]=True
+        self.assertFalse(self.sync(3300))
+
+    def test_off_and_custom(self):
+        self.start()
+        self.pending(180)
+        self.check_once(0,"PBO")
+        self.assertFalse(sr.valid(dict(sr.DEFAULTS,first=False)))
+        self.assertFalse(sr.valid(dict(sr.DEFAULTS,start="25:00")))
+        with self.bot.db:
+            self.bot.q("INSERT INTO admin_config VALUES('smart-settings',?)",(sr.json.dumps(dict(sr.DEFAULTS,first=15)),))
+        self.check_once(15,"PBO")
+        with self.bot.db:
+            self.bot.q("UPDATE admin_config SET value=? WHERE name='smart-settings'",(sr.json.dumps(dict(sr.DEFAULTS,enabled=False)),))
+        self.assertFalse(self.sync(170))
+
+    def test_done_cancels_retries(self):
+        self.start()
+        self.pending(90)
+        self.assertEqual(len(self.sync(0)),1)
+        self.snap['attendance']=[]
+        self.assertFalse(self.sync(5))
+        self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE state='ready'").fetchone()[0],0)
+
+
+    def test_device_notifications(self):
+        self.main_cmd("/start",mode="device")
+        now = datetime(2032,1,10,12,tzinfo=sr.WIB).timestamp()
+        snap=dict(tasks=[],attendance=[dict(mata_kuliah="Fisika",batas="17:00",sudah_hadir=False)])
+        for delta in (0,60,3600):
+            self.bot.apply_snapshot(1,snap,now+delta)
+        self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE event LIKE 'sr:a:%'").fetchone()[0],2)
+
+    def test_quiet_priority_and_catchup(self):
+        self.start(8)
+        self.payload["empty"]=False
+        task=dict(id="b"*12,name="Algoritma",due=self.base+8*3600,submitted=False)
+        self.snap["tasks"]=[task]
+        self.check_once(0,"Algoritma")
+        self.check_once(120,"6 jam")
+        self.check_once(300,"3 jam")
+        self.check_once(420,"1 jam")
+        task["due"]+=86400
+        self.check_once(421,"Batas berubah")
+        self.assertFalse(self.sync(422))
+
+    def test_overnight_window(self):
+        self.start(23)
+        self.pending(70)
+        self.assertFalse(self.sync(0))
+        self.assertTrue(sr.urgent_window(self.bot.q,self.base))
+        self.assertFalse(sr.urgent_window(self.bot.q,self.base+71*60))
+
+    def test_no_repeat_on_upgrade(self):
+        self.start()
+        self.pending(300)
+        self.payload["known_attendance"]=["PBO sampai 10-01-2032, 13:00 WIB"]
+        self.assertFalse(self.sync(0))
+        self.check_once(60,"PBO")
+
+    def test_fallback_name_and_time(self):
+        self.start()
+        self.payload["smart_names"]={"123":""}
+        self.pending(90)
+        item,=self.sync(0)
+        self.assertIn("Sobat ITATS",item["text"])
+        self.assertIn("09.30 WIB",item["text"])

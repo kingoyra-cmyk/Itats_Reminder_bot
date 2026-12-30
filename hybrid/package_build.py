@@ -9,7 +9,7 @@ def build(dest):
     wa=dest/"wa"
     for d in (web,wa):
         d.mkdir(parents=True,exist_ok=True)
-    for name in ("hybrid_backend.py","classroom_device.py","telegram_view.py","fuzzy.py","admin_panel.py","admin_panel.html","whatsapp.py","task_notice.py","itats_service.py",
+    for name in ("hybrid_backend.py","smart_reminder.py","classroom_device.py","telegram_view.py","fuzzy.py","admin_panel.py","admin_panel.html","whatsapp.py","task_notice.py","itats_service.py",
                  "alpha/AI_Reminder.py","alpha/v2/__init__.py","alpha/v2/core.py","alpha/v2/priority.py"):
         (web/name).parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(root/name,web/name)

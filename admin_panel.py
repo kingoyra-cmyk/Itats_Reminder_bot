@@ -1,6 +1,7 @@
 """Local administration for the v2 worker. Demo never opens the worker database."""
 import os, sys, sqlite3, time, secrets, json, hmac, tempfile
 from pathlib import Path
+import smart_reminder as smart
 from flask import Flask, request, session, jsonify, abort, g, send_file
 
 ROOT = Path(__file__).resolve().parent
@@ -72,12 +73,12 @@ def create_app(path, demo=False, password="", connect=None):
             for user in users:
                 user["linked"]=bool(user["linked"] or user["id"] in devices)
         logs=[dict(r) for r in q("""SELECT id,u,ch,tries,state,
-            CASE WHEN event LIKE 'bc:%' THEN 'Broadcast' WHEN task IS NOT NULL THEN 'Tugas'
+            CASE WHEN event LIKE 'bc:%' THEN 'Broadcast' WHEN event LIKE 'sr:a:%' THEN 'Presensi' WHEN event LIKE 'sr:t:%' OR task IS NOT NULL THEN 'Tugas'
             WHEN event LIKE '["attendance",%' THEN 'Presensi' ELSE 'Sistem' END AS kind
             FROM queue ORDER BY id DESC LIMIT 300""")]
         counts=dict(q("SELECT state,count(*) FROM queue GROUP BY state"))
-        runtime=dict(q("SELECT name,value FROM admin_config"))
-        return jsonify(demo=demo,users=users,logs=logs,counts=counts,
+        runtime=dict(q("SELECT name,value FROM admin_config WHERE name IN ('weights','pulse','wa','tg')"))
+        return jsonify(demo=demo,users=users,logs=logs,counts=counts,smart=smart.settings(q),
             weights=json.loads(runtime.get("weights","[50,20,10,20]")),
             worker=demo or time.time()-float(runtime.get("pulse",0))<90,
             wa=runtime.get("wa")=="1",tg=demo or time.time()-float(runtime.get("tg",0))<90)
@@ -101,6 +102,11 @@ def create_app(path, demo=False, password="", connect=None):
                     abort(404)
                 if paused:
                     q("UPDATE queue SET state='cancel' WHERE u=? AND state='ready'",(uid,))
+            elif op=="smart":
+                cfg=a.get("settings")
+                if not smart.valid(cfg):
+                    abort(400)
+                q("INSERT INTO admin_config(name,value) VALUES('smart-settings',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",(json.dumps(cfg),))
             elif op=="weights":
                 w=a.get("weights")
                 if not isinstance(w,list) or len(w)!=4 or not all(type(x)==int and 0<=x<=100 for x in w) or sum(w)!=100:

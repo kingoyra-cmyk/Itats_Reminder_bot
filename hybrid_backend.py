@@ -7,6 +7,7 @@ from flask import request, abort, jsonify, g
 from admin_panel import create_app
 from telegram_view import format_telegram
 import classroom_device
+import smart_reminder as smart
 from task_notice import WIB
 from fuzzy import baca_jam, beban_tugas, urgensi
 from datetime import datetime
@@ -378,6 +379,8 @@ def make_app(connect=connect_pg, config=None):
             if not db.execute("INSERT INTO seen VALUES(?) ON CONFLICT DO NOTHING",(key,)).rowcount:
                 return None
             if text.strip().partition(" ")[0]=="/logout" and ch in ("tg","wa"):
+                for prefix in ("smart:", "greet:"):
+                    db.execute(f"DELETE FROM admin_config WHERE name=? || (SELECT id FROM users WHERE {ch}=?)",(prefix,addr))
                 db.execute(f"DELETE FROM admin_config WHERE name='task-count:' || (SELECT id FROM users WHERE {ch}=?)",(addr,))
                 db.execute(f"DELETE FROM local_sync WHERE u=(SELECT id FROM users WHERE {ch}=?)",(addr,))
             if ch=="tg" and hasattr(g,"mode"):
@@ -400,18 +403,19 @@ def make_app(connect=connect_pg, config=None):
 
     # Presensi and expiry alerts get three extra attempts after a transient outage.
     attempt_limit = """CASE WHEN event LIKE '["attendance",%' OR event LIKE 'session-expired:%'
-                        THEN 6 ELSE 3 END"""
+                        OR event LIKE 'sr:%' THEN 6 ELSE 3 END"""
 
     def claim(db,ch,limit):
         now=time.time()
         with db:
+            smart.prune(db.execute, ch, now)
             db.execute("UPDATE queue SET state='failed' WHERE ch=? AND state='ready' AND tries>="+attempt_limit+" AND at<=?",(ch,now))
             rows=db.execute("""SELECT q.id,q.addr,q.body,q.tries FROM queue q JOIN users u ON q.u=u.id
                 WHERE q.ch=? AND q.state='ready' AND q.at<=? AND q.tries<"""+attempt_limit+""" AND u.paused=0
                 AND q.addr=CASE WHEN q.ch='tg' THEN u.tg ELSE u.wa END
                 AND (q.event NOT LIKE 'bc:%' OR u.consent=1)
                 AND (q.task IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.u=q.u AND t.k=q.task AND t.done=0 AND t.due>?))
-                ORDER BY q.id LIMIT ?""",(ch,now,now,limit)).fetchall()
+                ORDER BY CASE WHEN q.event LIKE 'sr:a:%' THEN 0 ELSE 1 END,q.id LIMIT ?""",(ch,now,now,limit)).fetchall()
             for i,_,_,_ in rows:
                 db.execute("UPDATE queue SET tries=tries+1,at=? WHERE id=?",(now+120,i))
         return [dict(id=i,addr=a,text=t,attempt=n+1) for i,a,t,n in rows]
@@ -465,8 +469,13 @@ def make_app(connect=connect_pg, config=None):
             snap=bridge_snapshot(raw)
             if data["mode"] not in ("personal","shared"):
                 abort(400)
+            names=data.get("smart_names")
+            managed=isinstance(names,dict)
+            handled=[]
             class Mirror(Bot):
                 def enqueue(self,u,event,text,task=None,targets=None):
+                    if managed:
+                        return
                     if task is not None:
                         self.changes.append(event)
                         return
@@ -501,6 +510,19 @@ def make_app(connect=connect_pg, config=None):
                         bot.changes=[]
                         bot.apply_snapshot(uid,snap,time.time())
                         count_key="task-count:"+str(uid)
+                        if managed:
+                            total=None
+                            summary=data.get("task_summary")
+                            if data.get("empty") or snap["tasks"]:
+                                db.execute("DELETE FROM admin_config WHERE name=?",(count_key,))
+                                total=sum(not t.get("submitted") and t["due"]>time.time() for t in snap["tasks"])
+                            elif isinstance(summary,dict) and type(summary.get("count")) is int and 0<summary["count"]<=10000:
+                                total=summary["count"]
+                                pulse(db,count_key,total)
+                            smart.schedule(bot,uid,snap,time.time(),names.get(addr,""),total,
+                                           data.get("known_attendance",[]),data.get("known_count",0))
+                            handled.append(addr)
+                            continue
                         if data.get("empty") or snap["tasks"]:
                             db.execute("DELETE FROM admin_config WHERE name=?",(count_key,))
                             rows=[tuple(r) for r in db.execute("SELECT due,name FROM tasks WHERE u=? AND done=0 AND due>?",(uid,time.time())).fetchall()]
@@ -524,7 +546,7 @@ def make_app(connect=connect_pg, config=None):
                                 bot.enqueue(uid,event,task_notice(count,known))
                         elif data.get("empty") or snap["tasks"]:
                             db.execute("UPDATE queue SET state='cancel' WHERE u=? AND state='ready' AND event LIKE 'task-summary:%'",(uid,))
-            return jsonify(ok=True)
+            return jsonify(ok=True,smart_handled=handled)
         if data["op"]!="command" or data["mode"] not in ("shared","device","personal") or not re.fullmatch("[1-9][0-9]{0,17}",data["tg"]):
             abort(400)
         uid=int(data["tg"])
@@ -556,6 +578,11 @@ def make_app(connect=connect_pg, config=None):
         with closing(connect()) as db:
             addr=str(chat["id"])
             answer=command(db,"tg",addr,msg["text"],data["update_id"])
+            if msg["text"].strip() == "/start":
+                with db:
+                    row = db.execute("SELECT id FROM users WHERE tg=?", (addr,)).fetchone()
+                    if row:
+                        pulse(db,"greet:"+str(row[0]),(msg["from"].get("first_name") or "")[:50])
             if answer:
                 if msg["text"].strip() in ("/hubungkanwa","/wa") and link_button(db,addr,answer):
                     pulse(db,"tg",time.time())
@@ -575,7 +602,7 @@ def make_app(connect=connect_pg, config=None):
         now = time.time()
         minute = int(now // 60)
         key = env.get("ITATS_BRIDGE_SECRET", "")
-        if len(key) < 32 or not 6 <= (minute // 60 + 7) % 24 < 21:
+        if len(key) < 32 or (not 6 <= (minute // 60 + 7) % 24 < 21 and not smart.urgent_window(db.execute,now)):
             return
         with db:
             row = db.execute("SELECT value FROM admin_config WHERE name='monitor_minute'").fetchone()
@@ -623,7 +650,7 @@ def make_app(connect=connect_pg, config=None):
                 pending=db.execute("SELECT 1 FROM queue WHERE ch='tg' AND state='ready' AND at<=? LIMIT 1",
                                    (time.time(),)).fetchone()
             if pending:
-                flush(db,1)
+                flush(db,3)
             ready = data.get("ready") is True
             items = claim(db,"wa",5) if ready else []
             if not items and not pending and not data.get("separateTick"):

@@ -82,7 +82,7 @@ def check_account(user, state, today, shared=()):
     if old.get("day") != today:
         old.update(day=today, sent=[], attempts={}, detected={}, attendance_retry={})
     def alert(text, event):
-        return deliver_alert(old, recipients(), text, event)
+        return deliver_alert(old, [r for r in recipients() if str(r) not in handled], text, event)
     session = user["session_cookie"]
     xsrf = user.get("xsrf_token") or ""
     extra = (user.get("cf_clearance") or "", user.get("user_agent") or "")
@@ -111,17 +111,7 @@ def check_account(user, state, today, shared=()):
         old.pop("wa_expired",None)
     now = datetime.now(timezone.utc).isoformat()
     old["last_check"] = dict(at=now, ok=classes is not None)
-    for item in classes or []:
-        key = f"{item['mata_kuliah']} sampai {item['batas']}"
-        detected = old.setdefault("detected", {}).setdefault(key, {"first_seen": now})
-        detected.update(last_seen=now, present=item["sudah_hadir"])
-        if item["sudah_hadir"]:
-            continue
-        event = "attendance:" + key
-        if key in old["sent"] and event not in old["attempts"]:
-            continue
-        if alert("🔔 Presensi dibuka untuk " + key, event) and key not in old["sent"]:
-            old["sent"].append(key)
+    handled=set()
     tasks=[]
     if isinstance(count, int) and count>=0:
         prev = old.get("count", 0)
@@ -150,11 +140,6 @@ def check_account(user, state, today, shared=()):
         for key in list(attempts):
             if key.startswith("tasks:") and key != task_event:
                 del attempts[key]
-        if not message or alert(message, task_event):
-            attempts.pop(task_event, None)
-            old["count"] = count
-            if labels or not count:
-                old["labels"] = sorted(labels)
     if os.getenv("ITATS_BRIDGE_SECRET"):
         targets=recipients()
         if type(count) is int and count >= 0:
@@ -173,9 +158,31 @@ def check_account(user, state, today, shared=()):
                                ("shared",[str(a) for a in targets if a!=uid])):
             if addresses:
                 try:
-                    main_link.bridge(dict(op="sync",mode=kind,targets=addresses,snapshot=snapshot,empty=count==0,task_summary=summary))
+                    names={addr:((db.get_user(int(addr)) or {}).get("name") or "")[:50] for addr in addresses}
+                    result=main_link.bridge(dict(op="sync",mode=kind,targets=addresses,snapshot=snapshot,
+                        empty=count==0,task_summary=summary,smart_names=names,
+                        known_attendance=old.get("sent",[])[:100],known_count=old.get("count",0)))
+                    handled.update(result.get("smart_handled",[]))
                 except ConnectionError:
                     print("Sinkronisasi WhatsApp tertunda.")
+
+    for item in classes or []:
+        key = f"{item['mata_kuliah']} sampai {item['batas']}"
+        detected = old.setdefault("detected", {}).setdefault(key, {"first_seen": now})
+        detected.update(last_seen=now, present=item["sudah_hadir"])
+        if item["sudah_hadir"]:
+            continue
+        event = "attendance:" + key
+        if key in old["sent"] and event not in old["attempts"]:
+            continue
+        if alert("🔔 Presensi dibuka untuk " + key, event) and key not in old["sent"]:
+            old["sent"].append(key)
+    if isinstance(count, int) and count>=0:
+        if not message or alert(message, task_event):
+            attempts.pop(task_event, None)
+            old["count"] = count
+            if labels or not count:
+                old["labels"] = sorted(labels)
 
 
 def monitor():
