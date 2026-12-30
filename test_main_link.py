@@ -3,6 +3,14 @@ from unittest.mock import Mock,patch
 import main_link
 
 class TaskTable(unittest.TestCase):
+    def test_monitor_import_contract(self):
+        from itats_service import contains_session_input
+        from api.monitor import handler
+        self.assertTrue(handler.scheduled)
+        self.assertFalse(contains_session_input("/cek 6"))
+        for marker in ("Cookie:", "classroomitats_session=", "classroom_itats_session=", "curl "):
+            self.assertTrue(contains_session_input(marker))
+
     def test_due_with_countdown(self):
         from itats_service import parse_task_deadlines, WIB
         from whatsapp import parse_tasks

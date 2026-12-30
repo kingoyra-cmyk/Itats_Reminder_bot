@@ -24,7 +24,7 @@ load_dotenv()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHECK_INTERVAL_MINUTES = int(os.getenv("CHECK_INTERVAL_MINUTES", "15"))
 
-if not TELEGRAM_BOT_TOKEN:
+if not TELEGRAM_BOT_TOKEN and os.getenv("VERCEL_ENV") != "preview":
     print("[X] ERROR: TELEGRAM_BOT_TOKEN belum diatur di .env!")
     sys.exit(1)
 
@@ -58,6 +58,8 @@ def send_message(chat_id: int, text: str, parse_mode: str = "Markdown", disable_
 
 
 def deliver(payload):
+    if not TELEGRAM_BOT_TOKEN:
+        return False
     url = TELEGRAM_API_URL + "/sendMessage"
     try:
         res = requests.post(url, json=payload, timeout=10)

@@ -16,6 +16,15 @@ ENDPOINT_HOME = f"{BASE_URL}/mahasiswa/home"
 
 DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0"
 
+def contains_session_input(text: str) -> bool:
+    """Reject sensitive chat input before dispatch, without storing it."""
+    return bool(re.search(
+        r"(?i)\b(?:curl(?:\.exe)?|classroom_?itats_session|cf_clearance|xsrf[-_]token|"
+        r"phpsessid|laravel_session|bearer)\b|(?:cookie|authorization|session)\s*[:=]",
+        text or "",
+    ))
+
+
 def clean_cookie_val(val: str) -> str:
     if not val:
         return ""
