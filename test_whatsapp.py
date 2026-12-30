@@ -10,6 +10,7 @@ class Combined(unittest.TestCase):
         self.bot = Bot(":memory:", Fernet.generate_key(), "99")
         self.addCleanup(self.bot.db.close)
         self.uid = link(self.bot, "123", "123@lid")
+        self.bot.q("DELETE FROM queue WHERE event LIKE 'wa_welcome:%'")
         self.sent = []
 
     def test_offline(self):
@@ -22,6 +23,7 @@ class Combined(unittest.TestCase):
 
     def test_attendance(self):
         link(self.bot, "456", "456@lid")
+        self.bot.q("DELETE FROM queue WHERE event LIKE 'wa_welcome:%'")
         snap = dict(tasks=[], attendance=[dict(mata_kuliah="PBO", batas="11 WIB", sudah_hadir=False)])
         for _ in range(2):
             self.bot.apply_snapshot(self.uid, snap, 0)

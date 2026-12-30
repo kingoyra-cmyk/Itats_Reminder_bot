@@ -222,6 +222,28 @@ class Bot:
                     (state, now + 30 * 2**tries, i),
                 )
 
+    def wa_welcome(self, u, now):
+        day = datetime.fromtimestamp(now, WIB).date().isoformat()
+        row = self.q("SELECT summary FROM attendance WHERE u=? AND day=?", (u, day)).fetchone()
+        attendance = (row[0] or "").strip() if row else ""
+        if not attendance:
+            attendance = "Presensi belum tersinkron hari ini (akan masuk otomatis pada sinkronisasi berikutnya)."
+        pending = self.q(
+            "SELECT name,due FROM tasks WHERE u=? AND done=0 AND due>? ORDER BY due ASC LIMIT 15",
+            (u, now),
+        ).fetchall()
+        if pending:
+            tasks_text = "\n".join(f"{i}. {name}\n   Batas: {stamp(due)}" for i, (name, due) in enumerate(pending, 1))
+        else:
+            tasks_text = "Tidak ada tugas belum selesai yang tersinkron."
+        return (
+            "✅ *WhatsApp berhasil terhubung ke ITATS Reminder!*\n\n"
+            f"📚 *Tugas Belum Selesai:*\n{tasks_text[:1800]}\n\n"
+            f"🔔 *Presensi Hari Ini:*\n{attendance[:1200]}\n\n"
+            "Ketik /cek, /tugas, atau /presensi kapan saja.\n"
+            "Ketik /pause untuk jeda · /stop untuk berhenti pengumuman."
+        )
+
     def command(self, ch, addr, text, now=None):
         now = time.time() if now is None else now
         if ch not in ("tg", "wa") or not addr:
@@ -279,6 +301,12 @@ class Bot:
                     return "Tautan tidak berlaku."
                 self.q("UPDATE users SET wa=? WHERE id=?", (link[0], u))
                 self.q("DELETE FROM links WHERE u=? OR wa=?", (u, link[0]))
+                self.enqueue(
+                    u,
+                    "wa_welcome:" + secrets.token_hex(6),
+                    self.wa_welcome(u, now),
+                    targets=[(u, "wa", link[0])],
+                )
                 return "WhatsApp terhubung."
             if cmd == "/putuswa":
                 self.q("DELETE FROM links WHERE u=?", (u,))

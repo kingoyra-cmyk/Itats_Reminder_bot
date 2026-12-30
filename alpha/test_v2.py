@@ -9,6 +9,7 @@ class Multi(unittest.TestCase):
         self.addCleanup(b.db.close)
         self.a = link(b, "a", "wa")
         self.j = link(b, "j", "wj")
+        b.q("DELETE FROM queue WHERE event LIKE 'wa_welcome:%'")
         self.task = dict(id="1", name="SQL", due=9000)
         self.sent = []
 

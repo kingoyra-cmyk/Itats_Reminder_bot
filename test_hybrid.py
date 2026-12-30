@@ -154,7 +154,7 @@ class Hybrid(unittest.TestCase):
             self.assertTrue(self.main_request(op="sync",snapshot=data,targets=["123","234"],mode="shared").json["ok"])
         self.assertEqual(self.bot.q("SELECT count(*) FROM tasks").fetchone()[0],1)
         self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE ch='tg'").fetchone()[0],0)
-        self.assertEqual(len(self.wa(op="pull",ready=True)["items"]),2)
+        self.assertEqual(len(self.wa(op="pull",ready=True)["items"]),3)
         self.assertIn("Materi",self.main_cmd("/prioritas"))
         self.assertIn("bot utama",self.telegram("/logout"))
         self.assertIn("Terhubung",self.main_cmd("/status"))
@@ -183,6 +183,8 @@ class Hybrid(unittest.TestCase):
         self.wa(op="command",addr="55123@lid",text="/taut "+code,id="1")
         code=self.post.call_args.kwargs["json"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[-1]
         self.assertIn("terhubung",self.telegram("/konfirmasiwa "+code))
+        with self.bot.db:
+            self.bot.q("DELETE FROM queue WHERE event LIKE 'wa_welcome:%'")
 
     def callback(self,data,uid=123):
         cb={"id":"q","from":{"id":uid},"message":{"message_id":7,"chat":{"id":uid,"type":"private"}},"data":data}
@@ -399,6 +401,25 @@ class Hybrid(unittest.TestCase):
             self.assertEqual(r.status_code,status)
         self.assertEqual(self.client.get("/",base_url="https://build.example.org").status_code,400)
         self.assertEqual(self.client.post("/hooks/monitor",base_url="https://build.example.org").status_code,403)
+
+    def test_wa_welcome_on_link(self):
+        from datetime import datetime
+        from task_notice import WIB
+        self.main_cmd("/start")
+        due = int(datetime(2035, 1, 20, 10, 45, tzinfo=WIB).timestamp())
+        self.main_request(op="sync", mode="shared", targets=["123"],
+            snapshot=dict(
+                tasks=[dict(id="a"*12, due=due, name="Basis Data - Tugas ERD", submitted=False)],
+                attendance=[dict(mata_kuliah="Basis Data", batas="10.00 WIB", sudah_hadir=False)],
+            ))
+        code = self.main_cmd("/hubungkanwa").split()[-1]
+        self.wa(op="command", addr="55123@lid", text="/taut "+code, id="welcome1")
+        confirm = self.post.call_args.kwargs["json"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[-1]
+        self.assertIn("terhubung", self.main_cmd("/konfirmasiwa "+confirm))
+        items = self.wa(op="pull", ready=True)["items"]
+        welcome = next(i["text"] for i in items if "berhasil terhubung" in i["text"])
+        self.assertIn("Basis Data - Tugas ERD", welcome)
+        self.assertIn("Basis Data sampai 10.00 WIB", welcome)
 
     def test_worker_resumes_pending_telegram_once(self):
         self.pair()
