@@ -49,6 +49,34 @@ class Hybrid(unittest.TestCase):
         self.assertEqual(r.status_code,200)
         return r.json["messages"][-1]["text"]
 
+    def test_personal_deadline_import(self):
+        self.main_cmd("/start")
+        with self.bot.db:
+            self.bot.q("UPDATE users SET wa='55123@lid' WHERE tg='123'")
+        args=dict(op="sync",mode="shared",targets=["123"],snapshot=dict(tasks=[],attendance=[]),
+                  task_summary=dict(count=2,revision="a"*24))
+        self.main_request(**args)
+        def send(msg,addr="55123@lid"):
+            return self.wa(op="command",addr=addr,text=msg,id=secrets.token_hex(8))["reply"]
+        msg="/catat 2035-01-20 10:45 BMC dan Branding\n2035-01-20 10:50 Proposal Bisnis"
+        self.assertIn("Tautkan",send(msg,"99999@lid"))
+        self.assertIn("YYYY",send(msg+"\nbad"))
+        self.assertEqual(self.bot.q("SELECT count(*) FROM tasks").fetchone()[0],0)
+        for _ in range(2):
+            self.assertIn("Detail tersimpan",send(msg))
+        self.main_request(**args)
+        self.assertIn("10:45 WIB",send("/cek"))
+        self.assertIn("2. Proposal",send("/tugas"))
+        tasks=self.bot.q("SELECT k,due FROM tasks ORDER BY due").fetchall()
+        self.assertEqual(len(tasks),2)
+        self.assertEqual(tasks[1][1]-tasks[0][1],300)
+        self.bot.reminders(tasks[0][1]-3590)
+        self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE task IS NOT NULL AND ch='wa'").fetchone()[0],2)
+        self.assertIn("dihentikan",send("/selesai "+tasks[0][0][7:]))
+        self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE task=? AND state='ready'",(tasks[0][0],)).fetchone()[0],0)
+        self.main_request(**args,empty=True)
+        self.assertEqual(self.bot.q("SELECT count(*) FROM tasks WHERE done=0").fetchone()[0],0)
+
     def test_task_summary(self):
         self.main_cmd("/start")
         with self.bot.db:

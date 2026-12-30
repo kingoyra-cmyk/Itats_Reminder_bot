@@ -7,7 +7,9 @@ from flask import request, abort, jsonify, g
 from admin_panel import create_app
 from telegram_view import format_telegram
 import classroom_device
-from task_notice import task_notice
+from task_notice import task_notice, WIB
+from datetime import datetime
+import hashlib
 
 sys.path.insert(0,str(Path(__file__).resolve().parent/"alpha"))
 from v2.core import Bot
@@ -273,6 +275,61 @@ def make_app(connect=connect_pg, config=None):
                 reply(addr,result)
         return "ok"
 
+    def wa_tasks(db,bot,addr,text,now):
+        parts=text.strip().split(maxsplit=1)
+        cmd=parts[0].lower()
+        user=db.execute("SELECT id FROM users WHERE wa=?",(addr,)).fetchone()
+        if not user:
+            if cmd in ("/catat","/selesai"):
+                return "Tautkan nomor ini dulu melalui /hubungkanwa di Telegram."
+            return None
+        uid=user[0]
+        cached=db.execute("SELECT value FROM admin_config WHERE name=?",("task-count:"+str(uid),)).fetchone()
+        count=int(cached[0]) if cached else 0
+        def active():
+            return db.execute("SELECT k,due,name FROM tasks WHERE u=? AND done=0 AND due>? ORDER BY due,k",(uid,now)).fetchall()
+        prefix=""
+        if cmd=="/catat":
+            if not count:
+                return "Belum ada tugas Classroom yang perlu dilengkapi. Coba /cek."
+            entries={}
+            try:
+                for line in parts[1].splitlines():
+                    date,clock,name=line.split(maxsplit=2)
+                    name=" ".join(name.split())
+                    due=int(datetime.strptime(date+" "+clock,"%Y-%m-%d %H:%M").replace(tzinfo=WIB).timestamp())
+                    if due<=now or not 1<=len(name)<=180:
+                        raise ValueError
+                    key="manual-"+hashlib.sha256(f"{due}:{name.casefold()}".encode()).hexdigest()[:12]
+                    entries[key]=(due,name)
+            except (IndexError,ValueError,OverflowError):
+                return "Ketik /catat YYYY-MM-DD HH:MM Judul tugas. Pakai WIB dan satu tugas per baris."
+            current={k for k,_,_ in active()}
+            if len(current.union(entries))>count:
+                return "Jumlah melebihi catatan Classroom. Cek /tugas dulu."
+            for key,(due,name) in entries.items():
+                db.execute("""INSERT INTO tasks(u,k,name,due,difficulty,estimate,progress,revision,noticed,done)
+                    VALUES(?,?,?,?,5,4,0,1,?,0) ON CONFLICT(u,k) DO NOTHING""",(uid,key,name,due,now-1801))
+            prefix="Detail tersimpan untuk akunmu.\n\n"
+        if cmd=="/selesai":
+            code=parts[1].lower().strip() if len(parts)>1 else ""
+            matches=[k for k,_,_ in active() if k.startswith("manual-") and k[7:]==code]
+            if not matches:
+                return "Lihat kode tugas di /tugas, lalu ketik /selesai KODE."
+            bot.cancel(uid,matches[0])
+            db.execute("UPDATE tasks SET done=1 WHERE u=? AND k=?",(uid,matches[0]))
+            prefix="Pengingat dihentikan. Status pengumpulan di Classroom tidak berubah.\n\n"
+        rows=active()
+        if not cached and not rows and not prefix:
+            return None
+        items=[(due,name+(" · "+k[7:] if k.startswith("manual-") else "")) for k,due,name in rows]
+        answer=prefix+task_notice(max(count,len(rows)),items)
+        if any(k.startswith("manual-") for k,_,_ in rows):
+            answer+="\n\nSetelah mengumpulkan, ketik /selesai KODE untuk menghentikan pengingat."
+        if cmd=="/cek":
+            answer+="\n\n"+bot.command("wa",addr,"/presensi",now)[:900]
+        return answer
+
     def command(db,ch,addr,text,mid):
         now=time.time()
         bot=Bot(db,env["REMINDER_KEY"].encode(),env["ADMIN_TG"])
@@ -295,15 +352,10 @@ def make_app(connect=connect_pg, config=None):
                     db.execute("DELETE FROM admin_config WHERE name=?",("main:"+addr,))
                 else:
                     pulse(db,"main:"+addr,g.mode)
-            if ch=="wa" and text.strip().lower()=="/tugas":
-                user=db.execute("SELECT id FROM users WHERE wa=?",(addr,)).fetchone()
-                if user:
-                    cached=db.execute("SELECT value FROM admin_config WHERE name=?",("task-count:"+str(user[0]),)).fetchone()
-                    if cached:
-                        return task_notice(int(cached[0]))
-                    rows=db.execute("SELECT due,name FROM tasks WHERE u=? AND done=0 AND due>?",(user[0],now)).fetchall()
-                    if rows:
-                        return task_notice(len(rows),[tuple(r) for r in rows])
+            if ch=="wa" and text.strip().partition(" ")[0].lower() in ("/cek","/tugas","/catat","/selesai"):
+                answer=wa_tasks(db,bot,addr,text,now)
+                if answer is not None:
+                    return answer
             return bot.command(ch,addr,text,now)
 
     def claim(db,ch,limit):
@@ -378,6 +430,12 @@ def make_app(connect=connect_pg, config=None):
                             for k, in db.execute("SELECT k FROM tasks WHERE u=? AND done=0",(uid,)).fetchall():
                                 bot.cancel(uid,k)
                             db.execute("UPDATE tasks SET done=1 WHERE u=?",(uid,))
+                        if snap["tasks"]:
+                            # Retire manually supplied details only when title and deadline agree.
+                            for key,due,title in db.execute("SELECT k,due,name FROM tasks WHERE u=? AND done=0 AND k LIKE 'manual-%'",(uid,)).fetchall():
+                                if any(item["due"]==due and title.casefold() in item["name"].casefold() for item in snap["tasks"]):
+                                    bot.cancel(uid,key)
+                                    db.execute("UPDATE tasks SET done=1 WHERE u=? AND k=?",(uid,key))
                         bot.changes=[]
                         bot.apply_snapshot(uid,snap,time.time())
                         count_key="task-count:"+str(uid)
@@ -400,7 +458,8 @@ def make_app(connect=connect_pg, config=None):
                                 event = "task-summary:" + revision
                                 db.execute("UPDATE queue SET state='cancel' WHERE u=? AND state='ready' AND event LIKE 'task-summary:%' AND event<>?",(uid,event))
                                 pulse(db,count_key,count)
-                                bot.enqueue(uid,event,task_notice(count))
+                                known=[tuple(r) for r in db.execute("SELECT due,name FROM tasks WHERE u=? AND done=0 AND due>?",(uid,time.time())).fetchall()]
+                                bot.enqueue(uid,event,task_notice(count,known))
                         elif data.get("empty") or snap["tasks"]:
                             db.execute("UPDATE queue SET state='cancel' WHERE u=? AND state='ready' AND event LIKE 'task-summary:%'",(uid,))
             return jsonify(ok=True)
