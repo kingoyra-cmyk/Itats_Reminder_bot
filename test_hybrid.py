@@ -402,6 +402,40 @@ class Hybrid(unittest.TestCase):
         self.assertEqual(self.client.get("/",base_url="https://build.example.org").status_code,400)
         self.assertEqual(self.client.post("/hooks/monitor",base_url="https://build.example.org").status_code,403)
 
+    def test_welcome_button_without_sync_then_first_sync(self):
+        yes, _ = self.buttons()
+        self.assertEqual(self.wa(op="pull",ready=True)["items"], [])
+        self.callback(yes)
+        self.callback(yes)
+        welcome, = self.wa(op="pull",ready=True)["items"]
+        self.assertEqual(welcome["addr"],"55555@lid")
+        self.assertIn("Selamat datang", welcome["text"])
+        self.assertIn("Data tugas belum tersinkron",welcome["text"])
+        self.wa(op="ack",results=[dict(welcome,ok=True)])
+        self.bot.apply_snapshot(1,dict(tasks=[dict(id="test",name="Tugas Baru",due=time.time()+3600)],
+            attendance=[dict(mata_kuliah="PBO",batas="12.00",sudah_hadir=False)]),time.time())
+        updates=self.wa(op="pull",ready=True)["items"]
+        self.assertTrue(any("Tugas Baru" in x["text"] for x in updates))
+        self.assertTrue(any("PBO" in x["text"] for x in updates))
+
+    def test_welcome_only_own_count_and_attendance(self):
+        for uid, count, course in [(123,2,"Basis Data"),(234,7,"Kelas Lain")]:
+            self.main_cmd("/start",mode="personal",uid=uid)
+            self.main_request(op="sync",mode="personal",targets=[str(uid)],
+                snapshot=dict(tasks=[],attendance=[dict(mata_kuliah=course,batas="10.00 WIB",sudah_hadir=False)]),
+                task_summary=dict(count=count,revision="a"*24))
+        code=self.main_cmd("/hubungkanwa",mode="personal").split()[-1]
+        self.wa(op="command",addr="55123@lid",text="/taut "+code,id="link")
+        confirm=self.post.call_args.kwargs["json"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[-1]
+        self.main_cmd("/konfirmasiwa "+confirm,mode="personal")
+        item,=self.wa(op="pull",ready=True)["items"]
+        msg=item["text"]
+        self.assertIn("2 Tugas Belum Selesai",msg)
+        self.assertIn("Judul dan tenggat belum terbaca",msg)
+        self.assertLess(msg.index("Basis Data"),msg.index("Status Tugas"))
+        self.assertNotIn("Kelas Lain",msg)
+        self.assertNotIn("7 Tugas",msg)
+
     def test_wa_welcome_on_link(self):
         from datetime import datetime
         from task_notice import WIB

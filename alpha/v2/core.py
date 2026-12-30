@@ -227,21 +227,41 @@ class Bot:
         row = self.q("SELECT summary FROM attendance WHERE u=? AND day=?", (u, day)).fetchone()
         attendance = (row[0] or "").strip() if row else ""
         if not attendance:
-            attendance = "Presensi belum tersinkron hari ini (akan masuk otomatis pada sinkronisasi berikutnya)."
+            attendance = "Data presensi hari ini belum tersinkron."
+        elif attendance != "Tidak ada presensi tertunda.":
+            attendance = "Belum presensi:\n" + "\n".join(
+                "• " + line for line in attendance.splitlines() if line.strip()
+            )
+        cached = self.q("SELECT value FROM admin_config WHERE name=?", ("task-count:" + str(u),)).fetchone()
+        count = int(cached[0]) if cached and str(cached[0]).isdigit() else 0
         pending = self.q(
-            "SELECT name,due FROM tasks WHERE u=? AND done=0 AND due>? ORDER BY due ASC LIMIT 15",
+            "SELECT name,due FROM tasks WHERE u=? AND done=0 AND due>? ORDER BY due,k LIMIT 15",
             (u, now),
         ).fetchall()
-        if pending:
-            tasks_text = "\n".join(f"{i}. {name}\n   Batas: {stamp(due)}" for i, (name, due) in enumerate(pending, 1))
+        total = self.q("SELECT count(*) FROM tasks WHERE u=? AND done=0 AND due>?", (u, now)).fetchone()[0]
+        count = max(count, total)
+        lines = []
+        if count:
+            lines.append(f"📖 {count} Tugas Belum Selesai")
+            for i, (name, due) in enumerate(pending, 1):
+                entry = f"{i}. {name}\n   ⏰ {stamp(due)}"
+                if len("\n".join(lines)) + len(entry) > 1800:
+                    break
+                lines.append(entry)
+            if len(lines) - 1 < count:
+                if total < count:
+                    lines.append("Sebagian detail belum terbaca." if total else "Judul dan tenggat belum terbaca.")
+                lines.append("Lihat daftar tugas 👇\nhttps://classroom.itats.ac.id/mahasiswa/list-tugas")
         else:
-            tasks_text = "Tidak ada tugas belum selesai yang tersinkron."
+            lines.append("Belum ada tugas aktif di data tersinkron." if row else "Data tugas belum tersinkron.")
+        tasks_text = "\n".join(lines)
         return (
-            "✅ *WhatsApp berhasil terhubung ke ITATS Reminder!*\n\n"
-            f"📚 *Tugas Belum Selesai:*\n{tasks_text[:1800]}\n\n"
-            f"🔔 *Presensi Hari Ini:*\n{attendance[:1200]}\n\n"
-            "Ketik /cek, /tugas, atau /presensi kapan saja.\n"
-            "Ketik /pause untuk jeda · /stop untuk berhenti pengumuman."
+            "🎉 *Selamat datang di ITATS Reminder!*\n"
+            "✅ WhatsApp berhasil terhubung ke akunmu.\n\n"
+            f"📝 *Presensi Hari Ini*\n{attendance[:1200]}\n\n"
+            f"📚 *Status Tugas*\n{tasks_text}\n\n"
+            "🔔 Pengingat akan masuk otomatis saat data baru tersinkron.\n"
+            "Ketik /cek untuk melihat tugas dan presensi terbaru."
         )
 
     def command(self, ch, addr, text, now=None):
