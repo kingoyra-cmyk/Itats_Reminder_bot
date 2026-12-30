@@ -41,6 +41,13 @@ def deliver_alert(old, targets, text, event):
     for target in dict.fromkeys(targets):
         key = str(target)
         prior = attempts.get(key, 0)
+        if prior >= 3 and event.startswith("attendance:"):
+            # Retry active attendance at a slower rate after three failures.
+            retry_at = old.setdefault("attendance_retry", {}).setdefault(event, {})
+            if time.time() < retry_at.get(key, 0):
+                complete = False
+                continue
+            prior = 0
         if prior == -1 or prior >= 3:
             continue
         ok = bot.send_message(target, text, "")
@@ -50,6 +57,9 @@ def deliver_alert(old, targets, text, event):
         history.append(dict(at=datetime.now(timezone.utc).isoformat(), target=key,
                             event=event, attempt=attempt, status=status))
         del history[:-500]
+        if status == "failed" and event.startswith("attendance:"):
+            old.setdefault("attendance_retry", {}).setdefault(event, {})[key] = time.time()+300
+            complete = False
         if status == "retry":
             complete = False
     return complete
@@ -70,25 +80,57 @@ def check_account(user, state, today, shared=()):
                 result.append(target)
         return result
     if old.get("day") != today:
-        old.update(day=today, sent=[], attempts={}, detected={})
+        old.update(day=today, sent=[], attempts={}, detected={}, attendance_retry={})
     def alert(text, event):
         return deliver_alert(old, recipients(), text, event)
     session = user["session_cookie"]
     xsrf = user.get("xsrf_token") or ""
     extra = (user.get("cf_clearance") or "", user.get("user_agent") or "")
     count, fresh, token, expired = service.check_tasks(session, xsrf, *extra)
-    if expired:
-        if old.get("expired") != today and bot.send_message(uid,"Sesi Classroom kedaluwarsa. Periksa /hubungkan di Telegram."):
-            old["expired"] = today
-        return
-    if fresh:
+    if fresh and not expired:
         session, xsrf = fresh, token or xsrf
         db.update_user_cookies(uid, session, xsrf)
+    classes, attendance_expired = (None, False) if expired else service.check_presensi(session, xsrf, *extra)
+    if expired or attendance_expired:
+        old["last_check"] = dict(at=datetime.now(timezone.utc).isoformat(),ok=False)
+        if uid not in recipients():
+            return
+        notice = "⚠️ Sesi Classroom kedaluwarsa. Pengingat tugas dan presensi tertunda. Hubungkan kembali akunmu melalui /hubungkan di Telegram."
+        if old.get("expired") != today and bot.send_message(uid,notice,""):
+            old["expired"] = today
+        if os.getenv("ITATS_BRIDGE_SECRET") and old.get("wa_expired") != today:
+            try:
+                result=main_link.bridge(dict(op="session_expired",tg=str(uid),day=today))
+                if result.get("ok"):
+                    old["wa_expired"]=today
+            except ConnectionError:
+                print("Peringatan sesi WA tertunda.")
+        return
+    if classes is not None:
+        old.pop("expired",None)
+        old.pop("wa_expired",None)
+    now = datetime.now(timezone.utc).isoformat()
+    old["last_check"] = dict(at=now, ok=classes is not None)
+    for item in classes or []:
+        key = f"{item['mata_kuliah']} sampai {item['batas']}"
+        detected = old.setdefault("detected", {}).setdefault(key, {"first_seen": now})
+        detected.update(last_seen=now, present=item["sudah_hadir"])
+        if item["sudah_hadir"]:
+            continue
+        event = "attendance:" + key
+        if key in old["sent"] and event not in old["attempts"]:
+            continue
+        if alert("🔔 Presensi dibuka untuk " + key, event) and key not in old["sent"]:
+            old["sent"].append(key)
     tasks=[]
     if isinstance(count, int) and count>=0:
         prev = old.get("count", 0)
         message = None
-        deadlines = service.task_deadlines(count, session, xsrf, *extra, tasks=tasks) if count else ""
+        try:
+            deadlines = service.task_deadlines(count, session, xsrf, *extra, tasks=tasks) if count else ""
+        except Exception:
+            print("Detail tugas gagal, lanjutkan presensi.")
+            tasks, deadlines = [], ""
         if tasks and "• " not in deadlines:
             pending = sorted((t["due"], t["name"]) for t in tasks
                              if not t["submitted"] and t["due"] > time.time())
@@ -113,7 +155,6 @@ def check_account(user, state, today, shared=()):
             old["count"] = count
             if labels or not count:
                 old["labels"] = sorted(labels)
-    classes, _ = service.check_presensi(session, xsrf, *extra)
     if os.getenv("ITATS_BRIDGE_SECRET"):
         targets=recipients()
         if type(count) is int and count >= 0:
@@ -123,8 +164,11 @@ def check_account(user, state, today, shared=()):
         summary = None
         if type(count) is int and count > 0 and not tasks:
             summary = {"count":count, "revision":old["wa_revision"]}
-        snapshot={"tasks":tasks,"attendance":[{k:item[k] for k in ("mata_kuliah","batas","sudah_hadir")}
-                                              for item in classes] if classes is not None else None}
+        snapshot={"tasks":tasks,"attendance":None}
+        if classes is not None:
+            pending = sorted(classes,key=lambda item:bool(item["sudah_hadir"]))
+            snapshot["attendance"]=[{k:item[k] for k in ("mata_kuliah","batas","sudah_hadir")}
+                                    for item in pending[:300]]
         for kind,addresses in (("personal",[str(uid)] if uid in targets else []),
                                ("shared",[str(a) for a in targets if a!=uid])):
             if addresses:
@@ -132,16 +176,6 @@ def check_account(user, state, today, shared=()):
                     main_link.bridge(dict(op="sync",mode=kind,targets=addresses,snapshot=snapshot,empty=count==0,task_summary=summary))
                 except ConnectionError:
                     print("Sinkronisasi WhatsApp tertunda.")
-    now = datetime.now(timezone.utc).isoformat()
-    old["last_check"] = dict(at=now, ok=classes is not None)
-    for item in classes or []:
-        key = f"{item['mata_kuliah']} sampai {item['batas']}"
-        detected = old.setdefault("detected", {}).setdefault(key, {"first_seen": now})
-        detected.update(last_seen=now, present=item["sudah_hadir"])
-        if item["sudah_hadir"] or key in old["sent"]:
-            continue
-        if alert("Presensi dibuka untuk " + key, "attendance:" + key):
-            old["sent"].append(key)
 
 
 def monitor():

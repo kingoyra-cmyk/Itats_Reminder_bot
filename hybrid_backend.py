@@ -398,12 +398,16 @@ def make_app(connect=connect_pg, config=None):
                     return answer
             return bot.command(ch,addr,text,now)
 
+    # Presensi and expiry alerts get three extra attempts after a transient outage.
+    attempt_limit = """CASE WHEN event LIKE '["attendance",%' OR event LIKE 'session-expired:%'
+                        THEN 6 ELSE 3 END"""
+
     def claim(db,ch,limit):
         now=time.time()
         with db:
-            db.execute("UPDATE queue SET state='failed' WHERE ch=? AND state='ready' AND tries>=3 AND at<=?",(ch,now))
+            db.execute("UPDATE queue SET state='failed' WHERE ch=? AND state='ready' AND tries>="+attempt_limit+" AND at<=?",(ch,now))
             rows=db.execute("""SELECT q.id,q.addr,q.body,q.tries FROM queue q JOIN users u ON q.u=u.id
-                WHERE q.ch=? AND q.state='ready' AND q.at<=? AND q.tries<3 AND u.paused=0
+                WHERE q.ch=? AND q.state='ready' AND q.at<=? AND q.tries<"""+attempt_limit+""" AND u.paused=0
                 AND q.addr=CASE WHEN q.ch='tg' THEN u.tg ELSE u.wa END
                 AND (q.event NOT LIKE 'bc:%' OR u.consent=1)
                 AND (q.task IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.u=q.u AND t.k=q.task AND t.done=0 AND t.due>?))
@@ -415,10 +419,10 @@ def make_app(connect=connect_pg, config=None):
     def ack(db,ch,msg):
         ok=msg.get("ok") is True
         attempt=int(msg["attempt"])
-        status="sent" if ok else "failed" if attempt>=3 else "ready"
+        status="sent" if ok else "ready"
         with db:
-            db.execute("UPDATE queue SET state=?,at=? WHERE id=? AND ch=? AND tries=? AND state='ready'",
-                       (status,time.time()+60,int(msg["id"]),ch,attempt))
+            db.execute("UPDATE queue SET state=CASE WHEN ?='ready' AND tries>="+attempt_limit+" THEN 'failed' ELSE ? END,at=? WHERE id=? AND ch=? AND tries=? AND state='ready'",
+                       (status,status,time.time()+(300 if attempt>=3 else 60),int(msg["id"]),ch,attempt))
 
     def flush(db,limit=8):
         for item in claim(db,"tg",limit):
@@ -439,6 +443,22 @@ def make_app(connect=connect_pg, config=None):
             with closing(connect()) as db:
                 db.execute("SELECT u FROM local_sync LIMIT 1")
             return jsonify(ok=data["id"]==env.get("LEGACY_BOT_ID"))
+        if data["op"]=="session_expired":
+            addr=data.get("tg","")
+            day=datetime.now(WIB).date().isoformat()
+            if not isinstance(addr,str) or not re.fullmatch("[1-9][0-9]{0,17}",addr) or data.get("day")!=day:
+                abort(400)
+            with closing(connect()) as db, db:
+                row=db.execute("""SELECT id FROM users WHERE tg=? AND paused=0 AND wa IS NOT NULL
+                    AND session IS NULL AND NOT EXISTS(SELECT 1 FROM local_sync
+                    WHERE u=users.id AND device_hash IS NOT NULL)""",(addr,)).fetchone()
+                if not row or origin(db,addr)!="personal":
+                    return jsonify(ok=False)
+                bot=Bot(db,env["REMINDER_KEY"].encode(),env["ADMIN_TG"])
+                bot.enqueue(row[0],"session-expired:"+day,
+                    "⚠️ Sesi Classroom kedaluwarsa. Pengingat tugas dan presensi tertunda. Hubungkan kembali akunmu lewat /hubungkan di Telegram.",
+                    targets=bot.recipients(row[0],"wa"))
+            return jsonify(ok=True)
         if data["op"]=="sync":
             raw = data["snapshot"]
             print("Sync counts",len(raw.get("tasks") or []),len(raw.get("attendance") or []))
@@ -466,6 +486,8 @@ def make_app(connect=connect_pg, config=None):
                         if not row:
                             continue
                         uid=row[0]
+                        if snap["attendance"] is not None:
+                            db.execute("UPDATE queue SET state='cancel' WHERE u=? AND state='ready' AND event LIKE 'session-expired:%'",(uid,))
                         if data.get("empty") and data["snapshot"]["tasks"] == []:
                             for k, in db.execute("SELECT k FROM tasks WHERE u=? AND done=0",(uid,)).fetchall():
                                 bot.cancel(uid,k)

@@ -1,6 +1,7 @@
 """Private bridge. Never pass session material or raw Telegram updates."""
 import os
 import requests
+from itats_service import contains_session_input
 
 HOST = "https://itats-reminder-v2.vercel.app"
 COMMANDS = {"/hubungkanwa","/putuswa","/wa","/konfirmasiwa","/ikut","/stop","/nilai",
@@ -36,6 +37,8 @@ def dispatch(update,bot,db):
     text=(msg.get("text") or "").strip()
     if not uid or chat.get("type")!="private" or uid!=who.get("id") or not text:
         return
+    if contains_session_input(text):
+        return bot.handle_curl_message(uid,who.get("first_name","Teman"),who.get("username",""),text)
     cmd,_,arg=text.partition(" ")
     personal = text=="/pribadi"
     if personal:

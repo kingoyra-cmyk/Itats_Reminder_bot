@@ -159,33 +159,40 @@ def check_presensi(session: str, xsrf: str = "", cf_clearance: str = "", user_ag
             proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=15)
             html = proc.stdout
 
-        if "login" in html or "Redirecting" in html:
-            return None, True
-
-        soup = BeautifulSoup(html, "html.parser")
-        cols = soup.find_all("div", class_="student-activity-column")
-        if len(cols) < 2:
-            return None, False
-
-        presensi_col = cols[1]
-        cards = presensi_col.find_all("div", class_="activity-item-card")
-        hasil = []
-        for card in cards:
-            text = card.get_text(separator=" ", strip=True)
-            h6 = card.find("h6")
-            mk = h6.get_text(strip=True) if h6 else "Kuliah"
-            sudah_hadir = "Sudah Hadir" in text or "Presensi Tercatat" in text
-            batas = attendance_deadline(text)
-
-            hasil.append({
-                "mata_kuliah": mk,
-                "sudah_hadir": sudah_hadir,
-                "batas": batas
-            })
-        return hasil, False
+        return parse_attendance_page(html)
     except Exception:
         print("Gagal membaca presensi")
         return None, False
+
+
+def parse_attendance_page(html):
+    soup = BeautifulSoup(html, "html.parser")
+    cols = soup.find_all("div", class_="student-activity-column")
+    if not cols:
+        expired = bool(soup.select_one('form input[type="password"], form[action$="/login"]')
+                       or re.search(r"Redirecting[^<]*.*?/login",html,re.I|re.S))
+        return None, expired
+    presensi_col = next((col for col in cols if re.search(
+        r"presensi dibuka|belum presensi|sudah hadir|isi presensi",col.get_text(" ",strip=True),re.I)),None)
+    if presensi_col is None:
+        if len(cols)<2:
+            return None,False
+        presensi_col=cols[1]
+    cards = presensi_col.find_all("div", class_="activity-item-card")
+    hasil = []
+    for card in cards:
+        text = card.get_text(separator=" ", strip=True)
+        h6 = card.find("h6")
+        mk = h6.get_text(strip=True) if h6 else "Kuliah"
+        sudah_hadir = bool(re.search(r"sudah hadir|presensi tercatat",text,re.I))
+        batas = attendance_deadline(text)
+
+        hasil.append({
+            "mata_kuliah": mk,
+            "sudah_hadir": sudah_hadir,
+            "batas": batas
+        })
+    return hasil, False
 
 
 WIB = timezone(timedelta(hours=7))

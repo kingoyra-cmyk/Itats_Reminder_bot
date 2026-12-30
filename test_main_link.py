@@ -119,6 +119,52 @@ class Main(unittest.TestCase):
                 self.assertEqual([x.args[0] for x in send.call_args_list],[11,12])
                 self.assertNotIn("private",str(self.link.call_args_list))
 
+    def test_attendance_expiry_is_private(self):
+        self.link.return_value={"ok":True}
+        import cloud_bot as c
+        owner=dict(chat_id=11,session_cookie="mock",is_active=1)
+        with patch.dict(os.environ,ITATS_BRIDGE_SECRET="mock"),patch.object(c.db,"get_user",return_value=owner),patch.object(c.bot,"send_message",return_value=True) as send,patch.object(c.service,"check_tasks",return_value=(0,None,None,False)),patch.object(c.service,"check_presensi",return_value=(None,True)):
+            state={}
+            for _ in range(2):
+                c.check_account(owner,state,"2026-12-30",[12])
+            self.assertEqual(send.call_count,1)
+            self.assertEqual(send.call_args.args[0],11)
+            self.link.assert_called_once_with(dict(op="session_expired",tg="11",day="2026-12-30"))
+
+    def test_expiry_retry_without_duplicate_telegram(self):
+        import cloud_bot as c
+        owner=dict(chat_id=11,session_cookie="mock",is_active=1)
+        self.link.side_effect=[ConnectionError(),{"ok":True}]
+        with patch.dict(os.environ,ITATS_BRIDGE_SECRET="mock"),patch.object(c.db,"get_user",return_value=owner),patch.object(c.bot,"send_message",return_value=True) as send,patch.object(c.service,"check_tasks",return_value=(None,None,None,True)):
+            state={}
+            for _ in range(3):
+                c.check_account(owner,state,"2026-12-30")
+            self.assertEqual(send.call_count,1)
+            self.assertEqual(self.link.call_count,2)
+
+    def test_active_first_and_retry(self):
+        import cloud_bot as c
+        owner=dict(chat_id=11,session_cookie="mock",is_active=1)
+        classes=[dict(mata_kuliah="Done",batas="08.00",sudah_hadir=True)]*305
+        classes.append(dict(mata_kuliah="Active",batas="10.00",sudah_hadir=False))
+        with patch.dict(os.environ,ITATS_BRIDGE_SECRET="mock"),patch.object(c.db,"get_user",return_value=owner),patch.object(c.bot,"send_message",side_effect=[False,False,False,True]) as send,patch.object(c.service,"check_tasks",return_value=(0,None,None,False)),patch.object(c.service,"check_presensi",return_value=(classes,False)) as scan,patch.object(c.time,"time",return_value=1000) as clock:
+            state={}
+            for t in (1000,1060,1120,1180,1421,1490):
+                clock.return_value=t
+                c.check_account(owner,state,"2026-12-30")
+            self.assertEqual(scan.call_count,6)
+            self.assertEqual(send.call_count,4)
+            self.assertEqual(self.link.call_args.args[0]["snapshot"]["attendance"][0]["mata_kuliah"],"Active")
+
+    def test_attendance_markup(self):
+        from itats_service import parse_attendance_page
+        html='<div class="student-activity-column">Berhasil login! Presensi Dibuka<div class="activity-item-card"><h6>Bahasa Indonesia</h6>Belum Presensi Batas: 09:00 WIB</div></div>'
+        items,expired=parse_attendance_page(html)
+        self.assertFalse(expired)
+        self.assertEqual(items[0]["mata_kuliah"],"Bahasa Indonesia")
+        self.assertEqual(parse_attendance_page("Terjadi gangguan"),(None,False))
+        self.assertEqual(parse_attendance_page('<form action="/login"></form>'),(None,True))
+
     def test_help_preserves_pause(self):
         self.send("/help")
         self.link.assert_not_called()

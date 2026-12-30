@@ -348,6 +348,37 @@ class Hybrid(unittest.TestCase):
             self.wa(op="pull",ready=False)
             self.assertEqual(self.post.call_count,1)
 
+    def test_expired_personal_only(self):
+        from datetime import datetime
+        from task_notice import WIB
+        self.main_cmd("/start",mode="personal")
+        with self.bot.db:
+            self.bot.q("UPDATE users SET wa='55123@lid' WHERE tg='123'")
+        data=dict(op="session_expired",tg="123",day=datetime.now(WIB).date().isoformat())
+        for _ in range(2):
+            self.assertTrue(self.main_request(**data).json["ok"])
+        self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE ch='wa'").fetchone()[0],1)
+        self.main_request(op="sync",mode="personal",targets=["123"],snapshot=dict(tasks=[],attendance=[]))
+        self.assertFalse(self.wa(op="pull",ready=True)["items"])
+        with self.bot.db:
+            self.bot.q("UPDATE users SET paused=1")
+        self.assertFalse(self.main_request(**data).json["ok"])
+        self.main_cmd("/start",mode="shared")
+        self.assertFalse(self.main_request(**data).json["ok"])
+
+    def test_presensi_extra_retry(self):
+        self.main_cmd("/start")
+        with self.bot.db:
+            self.bot.q("UPDATE users SET wa='55123@lid' WHERE tg='123'")
+        row=dict(mata_kuliah="Bahasa Indonesia",batas="09.00",sudah_hadir=False)
+        self.main_request(op="sync",mode="shared",targets=["123"],snapshot=dict(tasks=[],attendance=[row]))
+        now=time.time()
+        for n in range(1,5):
+            with patch("hybrid_backend.time.time",return_value=now+n*301):
+                item,=self.wa(op="pull",ready=True)["items"]
+                self.assertEqual(item["attempt"],n)
+                self.wa(op="ack",results=[dict(item,ok=n==4)])
+
     def test_wa_retry(self):
         self.pair()
         with self.bot.db:
