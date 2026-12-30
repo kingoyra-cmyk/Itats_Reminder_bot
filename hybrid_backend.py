@@ -364,6 +364,17 @@ def make_app(connect=connect_pg, config=None):
                                 bot.cancel(uid,k)
                             db.execute("UPDATE tasks SET done=1 WHERE u=?",(uid,))
                         bot.apply_snapshot(uid,snap,time.time())
+                        summary = data.get("task_summary")
+                        if not data.get("empty") and not raw["tasks"] and isinstance(summary,dict):
+                            count = summary.get("count")
+                            revision = summary.get("revision")
+                            if (type(count) is int and 0 < count <= 10000 and isinstance(revision,str)
+                                    and re.fullmatch("[0-9a-f]{24}",revision)):
+                                event = "task-summary:" + revision
+                                db.execute("UPDATE queue SET state='cancel' WHERE u=? AND state='ready' AND event LIKE 'task-summary:%' AND event<>?",(uid,event))
+                                bot.enqueue(uid,event,f"📚 Classroom mencatat {count} tugas belum selesai. Detail belum terbaca. Buka Classroom → List Tugas untuk cek judul dan tenggat.")
+                        elif data.get("empty") or snap["tasks"]:
+                            db.execute("UPDATE queue SET state='cancel' WHERE u=? AND state='ready' AND event LIKE 'task-summary:%'",(uid,))
             return jsonify(ok=True)
         if data["op"]!="command" or data["mode"] not in ("shared","device","personal") or not re.fullmatch("[1-9][0-9]{0,17}",data["tg"]):
             abort(400)

@@ -107,13 +107,20 @@ def check_account(user, state, today, shared=()):
     classes, _ = service.check_presensi(session, xsrf, *extra)
     if os.getenv("ITATS_BRIDGE_SECRET"):
         targets=recipients()
+        if type(count) is int and count >= 0:
+            if old.get("wa_count") != count:
+                old["wa_count"] = count
+                old["wa_revision"] = os.urandom(12).hex()
+        summary = None
+        if type(count) is int and count > 0 and not tasks:
+            summary = {"count":count, "revision":old["wa_revision"]}
         snapshot={"tasks":tasks,"attendance":[{k:item[k] for k in ("mata_kuliah","batas","sudah_hadir")}
                                               for item in classes] if classes is not None else None}
         for kind,addresses in (("personal",[str(uid)] if uid in targets else []),
                                ("shared",[str(a) for a in targets if a!=uid])):
             if addresses:
                 try:
-                    main_link.bridge(dict(op="sync",mode=kind,targets=addresses,snapshot=snapshot,empty=count==0))
+                    main_link.bridge(dict(op="sync",mode=kind,targets=addresses,snapshot=snapshot,empty=count==0,task_summary=summary))
                 except ConnectionError:
                     print("Sinkronisasi WhatsApp tertunda.")
     now = datetime.now(timezone.utc).isoformat()

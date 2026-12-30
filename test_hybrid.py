@@ -49,6 +49,18 @@ class Hybrid(unittest.TestCase):
         self.assertEqual(r.status_code,200)
         return r.json["messages"][-1]["text"]
 
+    def test_task_summary(self):
+        self.main_cmd("/start")
+        with self.bot.db:
+            self.bot.q("UPDATE users SET wa='55123@lid' WHERE tg='123'")
+        args=dict(op="sync",mode="shared",targets=["123"],snapshot=dict(tasks=[],attendance=[]),
+                  task_summary=dict(count=2,revision="a"*24))
+        for _ in range(2):
+            self.assertTrue(self.main_request(**args).json["ok"])
+        self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE ch='wa' AND state='ready'").fetchone()[0],1)
+        self.main_request(**args,empty=True)
+        self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE state='ready'").fetchone()[0],0)
+
     def test_main_to_wa(self):
         self.assertEqual(self.client.post("/hooks/main",json={}).status_code,403)
         welcome=self.main_cmd("/start")
