@@ -12,7 +12,7 @@ import bot_multi as bot
 import database as db
 import main_link
 import itats_service as service
-from fuzzy import beban_tugas
+from task_notice import task_notice
 
 
 def scan(state):
@@ -99,7 +99,8 @@ def check_account(user, state, today, shared=()):
                     for due,title in pending[:8])
         labels = {line.strip() for line in deadlines.split("\n") if line.startswith("\u2022 ")}
         if count > prev or (labels and labels.difference(old.get("labels", []))):
-            message = f"{count} tugas belum selesai.\n{beban_tugas(count)}\n{deadlines}\n{service.ENDPOINT_HOME}"
+            message = task_notice(count, [(t["due"],t["name"]) for t in tasks
+                                          if not t["submitted"] and t["due"] > time.time()])
         elif prev and count == 0:
             message = "Semua tugas sudah selesai."
         task_event = "tasks:" + hashlib.sha256(json.dumps([count,sorted(labels)]).encode()).hexdigest()

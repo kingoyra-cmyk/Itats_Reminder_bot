@@ -58,8 +58,24 @@ class Hybrid(unittest.TestCase):
         for _ in range(2):
             self.assertTrue(self.main_request(**args).json["ok"])
         self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE ch='wa' AND state='ready'").fetchone()[0],1)
+        reply=self.wa(op="command",addr="55123@lid",text="/tugas",id="summary")["reply"]
+        self.assertIn("📖 2 tugas belum selesai",reply)
         self.main_request(**args,empty=True)
         self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE state='ready'").fetchone()[0],0)
+
+    def test_one_numbered_wa_message(self):
+        self.main_cmd("/start")
+        with self.bot.db:
+            self.bot.q("UPDATE users SET wa='55123@lid' WHERE tg='123'")
+        due=int(time.time())+5000
+        tasks=[dict(id=k*12,due=due+n,name=name,submitted=False)
+               for k,n,name in [("a",300,"Proposal"),("b",0,"BMC")]]
+        for _ in range(2):
+            self.main_request(op="sync",mode="shared",targets=["123"],snapshot=dict(tasks=tasks,attendance=[]))
+        item,=self.wa(op="pull",ready=True)["items"]
+        self.assertIn("1. BMC",item["text"])
+        self.assertIn("2. Proposal",item["text"])
+        self.assertEqual(item["text"].count("Tenggat"),2)
 
     def test_main_to_wa(self):
         self.assertEqual(self.client.post("/hooks/main",json={}).status_code,403)

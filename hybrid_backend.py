@@ -7,6 +7,7 @@ from flask import request, abort, jsonify, g
 from admin_panel import create_app
 from telegram_view import format_telegram
 import classroom_device
+from task_notice import task_notice
 
 sys.path.insert(0,str(Path(__file__).resolve().parent/"alpha"))
 from v2.core import Bot
@@ -280,18 +281,29 @@ def make_app(connect=connect_pg, config=None):
             if not db.execute("INSERT INTO seen VALUES(?) ON CONFLICT DO NOTHING",(key,)).rowcount:
                 return None
             if text.strip().partition(" ")[0]=="/logout" and ch in ("tg","wa"):
+                db.execute(f"DELETE FROM admin_config WHERE name='task-count:' || (SELECT id FROM users WHERE {ch}=?)",(addr,))
                 db.execute(f"DELETE FROM local_sync WHERE u=(SELECT id FROM users WHERE {ch}=?)",(addr,))
             if ch=="tg" and hasattr(g,"mode"):
                 old=origin(db,addr)
                 if text=="/start":
                     bot.command(ch,addr,"/resume",now)
                 if old!=g.mode and g.mode=="device":
+                    db.execute("DELETE FROM admin_config WHERE name='task-count:' || (SELECT id FROM users WHERE tg=?)",(addr,))
                     for table in ("tasks","attendance","queue"):
                         db.execute(f"DELETE FROM {table} WHERE u=(SELECT id FROM users WHERE tg=?)",(addr,))
                 if text=="/logout":
                     db.execute("DELETE FROM admin_config WHERE name=?",("main:"+addr,))
                 else:
                     pulse(db,"main:"+addr,g.mode)
+            if ch=="wa" and text.strip().lower()=="/tugas":
+                user=db.execute("SELECT id FROM users WHERE wa=?",(addr,)).fetchone()
+                if user:
+                    cached=db.execute("SELECT value FROM admin_config WHERE name=?",("task-count:"+str(user[0]),)).fetchone()
+                    if cached:
+                        return task_notice(int(cached[0]))
+                    rows=db.execute("SELECT due,name FROM tasks WHERE u=? AND done=0 AND due>?",(user[0],now)).fetchall()
+                    if rows:
+                        return task_notice(len(rows),[tuple(r) for r in rows])
             return bot.command(ch,addr,text,now)
 
     def claim(db,ch,limit):
@@ -343,6 +355,9 @@ def make_app(connect=connect_pg, config=None):
                 abort(400)
             class Mirror(Bot):
                 def enqueue(self,u,event,text,task=None,targets=None):
+                    if task is not None:
+                        self.changes.append(event)
+                        return
                     super().enqueue(u,event,text,task,self.recipients(u,"wa"))
             with closing(connect()) as db:
                 lock_row=""
@@ -363,7 +378,19 @@ def make_app(connect=connect_pg, config=None):
                             for k, in db.execute("SELECT k FROM tasks WHERE u=? AND done=0",(uid,)).fetchall():
                                 bot.cancel(uid,k)
                             db.execute("UPDATE tasks SET done=1 WHERE u=?",(uid,))
+                        bot.changes=[]
                         bot.apply_snapshot(uid,snap,time.time())
+                        count_key="task-count:"+str(uid)
+                        if data.get("empty") or snap["tasks"]:
+                            db.execute("DELETE FROM admin_config WHERE name=?",(count_key,))
+                            rows=[tuple(r) for r in db.execute("SELECT due,name FROM tasks WHERE u=? AND done=0 AND due>?",(uid,time.time())).fetchall()]
+                            waiting=db.execute("SELECT id FROM queue WHERE u=? AND ch='wa' AND event LIKE 'task-list:%' AND state='ready'",(uid,)).fetchall()
+                            if not rows:
+                                db.execute("UPDATE queue SET state='cancel' WHERE u=? AND event LIKE 'task-list:%' AND state='ready'",(uid,))
+                            elif waiting:
+                                db.execute("UPDATE queue SET body=? WHERE u=? AND event LIKE 'task-list:%' AND state='ready'",(task_notice(len(rows),rows),uid))
+                            elif bot.changes:
+                                bot.enqueue(uid,"task-list:"+secrets.token_hex(12),task_notice(len(rows),rows))
                         summary = data.get("task_summary")
                         if not data.get("empty") and not raw["tasks"] and isinstance(summary,dict):
                             count = summary.get("count")
@@ -372,7 +399,8 @@ def make_app(connect=connect_pg, config=None):
                                     and re.fullmatch("[0-9a-f]{24}",revision)):
                                 event = "task-summary:" + revision
                                 db.execute("UPDATE queue SET state='cancel' WHERE u=? AND state='ready' AND event LIKE 'task-summary:%' AND event<>?",(uid,event))
-                                bot.enqueue(uid,event,f"📚 Classroom mencatat {count} tugas belum selesai. Detail belum terbaca. Buka Classroom → List Tugas untuk cek judul dan tenggat.")
+                                pulse(db,count_key,count)
+                                bot.enqueue(uid,event,task_notice(count))
                         elif data.get("empty") or snap["tasks"]:
                             db.execute("UPDATE queue SET state='cancel' WHERE u=? AND state='ready' AND event LIKE 'task-summary:%'",(uid,))
             return jsonify(ok=True)
