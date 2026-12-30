@@ -1,5 +1,6 @@
 """Classroom adapter for the persistent Baileys worker. No global login."""
 import hashlib
+import re
 from datetime import datetime
 
 from bs4 import BeautifulSoup
@@ -17,11 +18,14 @@ def parse_tasks(html):
         if len(cells) < 7:
             continue
         status = cells[3].get_text(" ", strip=True).lower()
-        done = "belum" not in status and ("sudah" in status or "terkumpul" in status)
+        done = "belum" not in status and ("sudah" in status or "terkumpul" in status or "dikumpulkan" in status)
         if not done and "belum" not in status:
             continue
+        match = re.search(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?",cells[6].get_text(" ",strip=True))
+        if not match:
+            continue
         try:
-            due = datetime.fromisoformat(cells[6].get_text(strip=True))
+            due = datetime.fromisoformat(match.group())
         except ValueError:
             continue
         if due.tzinfo is None:
@@ -29,7 +33,7 @@ def parse_tasks(html):
         name = " - ".join(cells[i].get_text(" ", strip=True) for i in (1, 2))
         identity = row.get("data-id") or name
         key = hashlib.sha256(identity.encode()).hexdigest()[:12]
-        tasks.append(dict(id=key, name=name, due=int(due.timestamp()), submitted=done))
+        tasks.append(dict(id=key, name=name[:220], due=int(due.timestamp()), submitted=done))
     return tasks
 
 

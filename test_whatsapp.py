@@ -34,6 +34,18 @@ class Combined(unittest.TestCase):
         self.bot.command("wa", "123@lid", "STOP")
         self.assertEqual(self.bot.recipients(self.uid), [(self.uid,"tg","123")])
 
+    def test_p1_deadlines(self):
+        rows = ""
+        for title, minute, late in [("Membuat Proposal Bisnis","50","50"),("Tugas membuat BMC dan Branding","45","46")]:
+            rows += f"""<tr><td>1</td><td>Kewirausahaan Berbasis Teknologi <span>Kelas: P1</span></td>
+            <td>{title}<span>Minggu ke-15</span></td><td>Belum Dikumpulkan</td><td>Tidak ada file</td>
+            <td>2027-01-20 12:{late}:00</td><td>2027-01-20 10:{minute}:00<span>Sisa 21 Hari</span></td><td>KIRIM</td></tr>"""
+        html = f'<table id="table_id"><tbody>{rows}</tbody></table>'
+        items = adapter.parse_tasks(html)
+        self.assertEqual([adapter.datetime.fromtimestamp(x["due"],adapter.service.WIB).strftime("%H:%M") for x in items],["10:50","10:45"])
+        self.assertFalse(any(x["submitted"] for x in items))
+        self.assertTrue(all(x["submitted"] for x in adapter.parse_tasks(html.replace("Belum Dikumpulkan","Dikumpulkan"))))
+
     def test_parse(self):
         html = '<table id="table_id"><tbody><tr><td>1</td><td>Basis Data</td><td>SQL</td><td>Belum</td><td></td><td></td><td>2027-01-01 12:00</td></tr></tbody></table>'
         first = adapter.parse_tasks(html)[0]

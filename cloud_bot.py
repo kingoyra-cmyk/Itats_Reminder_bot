@@ -89,8 +89,16 @@ def check_account(user, state, today, shared=()):
         prev = old.get("count", 0)
         message = None
         deadlines = service.task_deadlines(count, session, xsrf, *extra, tasks=tasks) if count else ""
+        if tasks and "• " not in deadlines:
+            pending = sorted((t["due"], t["name"]) for t in tasks
+                             if not t["submitted"] and t["due"] > time.time())
+            if pending:
+                wib = timezone(timedelta(hours=7))
+                deadlines = "\n".join(
+                    f"• {title}\n  Batas upload: {datetime.fromtimestamp(due,wib):%d-%m-%Y, %H:%M} WIB"
+                    for due,title in pending[:8])
         labels = {line.strip() for line in deadlines.split("\n") if line.startswith("\u2022 ")}
-        if count > prev or (labels and old.get("labels") and labels.difference(old["labels"])):
+        if count > prev or (labels and labels.difference(old.get("labels", []))):
             message = f"{count} tugas belum selesai.\n{beban_tugas(count)}\n{deadlines}\n{service.ENDPOINT_HOME}"
         elif prev and count == 0:
             message = "Semua tugas sudah selesai."
