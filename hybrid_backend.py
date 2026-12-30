@@ -7,7 +7,8 @@ from flask import request, abort, jsonify, g
 from admin_panel import create_app
 from telegram_view import format_telegram
 import classroom_device
-from task_notice import task_notice, WIB
+from task_notice import WIB
+from fuzzy import baca_jam, beban_tugas, urgensi
 from datetime import datetime
 import hashlib
 
@@ -275,6 +276,29 @@ def make_app(connect=connect_pg, config=None):
                 reply(addr,result)
         return "ok"
 
+    def task_notice(count, rows):
+        months="Januari Februari Maret April Mei Juni Juli Agustus September Oktober November Desember".split()
+        lines=["📚 *Status Tugas*",f"📖 {count} Tugas Belum Selesai" if count else "Semua tugas sudah selesai."]
+        shown=0
+        for due,name in sorted(rows)[:min(count,12)]:
+            course,sep,title=" ".join(name.split()).partition(" - ")
+            if sep:
+                course=re.sub(r"\s+Kelas\s*:\s*\S+$","",course,flags=re.I)
+                title=re.sub(r"\s+Minggu ke-\d+$","",title,flags=re.I)
+            dt=datetime.fromtimestamp(due,WIB)
+            entry=f"{shown+1}. {title or course}"
+            if sep and course:
+                entry+=f"\n🏫 {course}"
+            entry+=f"\n⏰ {dt.day} {months[dt.month-1]} {dt.year}, {dt:%H.%M} WIB"
+            if sum(map(len,lines))+len(entry)>3400:
+                break
+            lines.append(entry)
+            shown+=1
+        if shown<count:
+            reason="Detail belum terbaca" if shown==len(rows) else "Lihat daftar lengkap"
+            lines.append(f"{reason} untuk {count-shown} tugas.\nhttps://classroom.itats.ac.id/mahasiswa/list-tugas")
+        return lines[0]+"\n"+"\n\n".join(lines[1:])
+
     def wa_tasks(db,bot,addr,text,now):
         parts=text.strip().split(maxsplit=1)
         cmd=parts[0].lower()
@@ -320,14 +344,30 @@ def make_app(connect=connect_pg, config=None):
             db.execute("UPDATE tasks SET done=1 WHERE u=? AND k=?",(uid,matches[0]))
             prefix="Pengingat dihentikan. Status pengumpulan di Classroom tidak berubah.\n\n"
         rows=active()
-        if not cached and not rows and not prefix:
+        if not cached and not rows and not prefix and cmd!="/cek":
             return None
         items=[(due,name+(" · "+k[7:] if k.startswith("manual-") else "")) for k,due,name in rows]
         answer=prefix+task_notice(max(count,len(rows)),items)
         if any(k.startswith("manual-") for k,_,_ in rows):
             answer+="\n\nSetelah mengumpulkan, ketik /selesai KODE untuk menghentikan pengingat."
         if cmd=="/cek":
-            answer+="\n\n"+bot.command("wa",addr,"/presensi",now)[:900]
+            total=max(count,len(rows))
+            if not total:
+                answer="📚 *Status Tugas*\nBelum ada tugas aktif di data tersinkron."
+            elif len(parts)>1:
+                try:
+                    answer+="\n\n"+urgensi(total,baca_jam(parts[1]))
+                except ValueError:
+                    return "Masukkan sisa jam, misalnya /cek 6."
+            elif len(rows)<total:
+                answer+="\n\n"+beban_tugas(total)
+            else:
+                answer+="\n\n"+urgensi(total,(rows[0][1]-now)/3600)
+            stamp=datetime.fromtimestamp(now,WIB).strftime("%d-%m-%Y, %H:%M WIB")
+            attendance=bot.command("wa",addr,"/presensi",now)[:900]
+            label="Presensi" if attendance.startswith(("Tidak ada presensi","Presensi belum")) else "Belum Presensi"
+            answer=(f"📋 *STATUS CLASSROOM ITATS HARI INI*\n⏰ Dicek pada {stamp}\n\n"
+                    f"{answer}\n\n📝 *{label}*\n{attendance}\n\n🔗 https://classroom.itats.ac.id/mahasiswa")
         return answer
 
     def command(db,ch,addr,text,mid):

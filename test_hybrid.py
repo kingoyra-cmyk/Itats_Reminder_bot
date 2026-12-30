@@ -65,7 +65,7 @@ class Hybrid(unittest.TestCase):
         for _ in range(2):
             self.assertIn("Detail tersimpan",send(msg))
         self.main_request(**args)
-        self.assertIn("10:45 WIB",send("/cek"))
+        self.assertIn("10.45 WIB",send("/cek"))
         self.assertIn("2. Proposal",send("/tugas"))
         tasks=self.bot.q("SELECT k,due FROM tasks ORDER BY due").fetchall()
         self.assertEqual(len(tasks),2)
@@ -87,9 +87,34 @@ class Hybrid(unittest.TestCase):
             self.assertTrue(self.main_request(**args).json["ok"])
         self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE ch='wa' AND state='ready'").fetchone()[0],1)
         reply=self.wa(op="command",addr="55123@lid",text="/tugas",id="summary")["reply"]
-        self.assertIn("📖 2 tugas belum selesai",reply)
+        self.assertIn("📖 2 Tugas Belum Selesai",reply)
+        self.assertIn("Detail belum terbaca",reply)
+        def check(msg):
+            return self.wa(op="command",addr="55123@lid",text=msg,id=secrets.token_hex(8))["reply"]
+        self.assertIn("Ringan* (38/100)",check("/cek"))
+        self.assertIn("Tinggi* (75/100)",check("/cek 6"))
+        self.assertIn("Masukkan",check("/cek -1"))
         self.main_request(**args,empty=True)
         self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE state='ready'").fetchone()[0],0)
+
+    def test_classroom_wa_format(self):
+        from datetime import datetime
+        from task_notice import WIB
+        self.main_cmd("/start")
+        with self.bot.db:
+            self.bot.q("UPDATE users SET wa='55123@lid' WHERE tg='123'")
+        due=int(datetime(2035,1,20,10,45,tzinfo=WIB).timestamp())
+        course="Kewirausahaan Berbasis Teknologi"
+        tasks=[dict(id=k*12,due=due+n,name=course+" Kelas: P1 - "+name+" Minggu ke-13",submitted=False)
+               for k,n,name in [("a",300,"Membuat Proposal Bisnis"),("b",0,"Tugas Membuat BMC dan Branding")]]
+        attendance=[dict(mata_kuliah=course,batas="08.03 WIB",sudah_hadir=False)]
+        self.main_request(op="sync",mode="shared",targets=["123"],snapshot=dict(tasks=tasks,attendance=attendance))
+        reply=self.wa(op="command",addr="55123@lid",text="/cek",id="full")["reply"]
+        auto=next(i["text"] for i in self.wa(op="pull",ready=True)["items"] if "Status Tugas" in i["text"])
+        for msg in (reply,auto):
+            self.assertIn("1. Tugas Membuat BMC dan Branding\n🏫 "+course+"\n⏰ 20 Januari 2035, 10.45 WIB",msg)
+            self.assertIn("2. Membuat Proposal Bisnis\n🏫 "+course+"\n⏰ 20 Januari 2035, 10.50 WIB",msg)
+        self.assertIn("📝 *Belum Presensi*",reply)
 
     def test_one_numbered_wa_message(self):
         self.main_cmd("/start")
@@ -103,7 +128,7 @@ class Hybrid(unittest.TestCase):
         item,=self.wa(op="pull",ready=True)["items"]
         self.assertIn("1. BMC",item["text"])
         self.assertIn("2. Proposal",item["text"])
-        self.assertEqual(item["text"].count("Tenggat"),2)
+        self.assertEqual(item["text"].count("⏰"),2)
 
     def test_main_to_wa(self):
         self.assertEqual(self.client.post("/hooks/main",json={}).status_code,403)
