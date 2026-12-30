@@ -1,3 +1,4 @@
+import re
 """Plain text shared by Telegram and WhatsApp."""
 from datetime import datetime, timedelta, timezone
 
@@ -5,13 +6,25 @@ WIB = timezone(timedelta(hours=7))
 
 
 def task_notice(count, rows=()):
-    lines = ["Status Tugas:", f"📖 {count} tugas belum selesai:" if count else "Semua tugas sudah selesai."]
-    shown = 0
-    for due, name in sorted(rows)[:min(count, 12)]:
-        title = " ".join(name.split())[:220]
-        when = datetime.fromtimestamp(due, WIB).strftime("%d-%m-%Y, %H:%M WIB")
-        lines.append(f"{shown+1}. {title}\n   Tenggat {when}")
-        shown += 1
-    if shown < count:
-        lines.append(f"Lihat detail {count-shown} tugas di Classroom → List Tugas.\nhttps://classroom.itats.ac.id/mahasiswa/list-tugas")
-    return "\n\n".join(lines)
+    months="Januari Februari Maret April Mei Juni Juli Agustus September Oktober November Desember".split()
+    lines=["📚 Status Tugas",f"📖 {count} Tugas Belum Selesai" if count else "Semua tugas sudah selesai."]
+    shown=0
+    for due,name in sorted(rows)[:min(count,12)]:
+        course,sep,title=" ".join(name.split()).partition(" - ")
+        if sep:
+            course=re.sub(r"\s+Kelas\s*:\s*\S+$","",course,flags=re.I)
+            title=re.sub(r"\s+Minggu ke-\d+$","",title,flags=re.I)
+        dt=datetime.fromtimestamp(due,WIB)
+        entry=f"{shown+1}. {title or course}"
+        if sep and course:
+            entry+=f"\n🏫 {course}"
+        entry+=f"\n⏰ {dt.day} {months[dt.month-1]} {dt.year}, {dt:%H.%M} WIB"
+        if sum(map(len,lines))+len(entry)>2900:
+            break
+        lines.append(entry)
+        shown+=1
+    if shown<count:
+        reason="Detail belum terbaca" if shown==len(rows) else "Lihat daftar lengkap"
+        lines.append(f"{reason} untuk {count-shown} tugas.\nhttps://classroom.itats.ac.id/mahasiswa/list-tugas")
+    return lines[0]+"\n"+"\n\n".join(lines[1:])
+

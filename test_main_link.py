@@ -2,6 +2,47 @@ import os,unittest
 from unittest.mock import Mock,patch
 import main_link
 
+class TaskTable(unittest.TestCase):
+    def test_due_with_countdown(self):
+        from itats_service import parse_task_deadlines, WIB
+        from whatsapp import parse_tasks
+        from datetime import datetime
+        now = datetime(2026, 12, 30, tzinfo=WIB)
+        table = '<table id="table_id"><tbody>{}</tbody></table>'
+        rows = "".join(
+            f"<tr><td>1</td><td>Kewirausahaan</td><td>{title}</td>"
+            "<td>Belum Dikumpulkan</td><td>Tidak ada file</td>"
+            "<td>2027-01-20 12:46:00</td>"
+            f"<td>2027-01-20 10:{minute}:00<span>Sisa 21 Hari</span></td></tr>"
+            for title, minute in [("BMC dan Branding",45),("Proposal Bisnis",50)])
+        html = table.format(rows)
+        expected = [datetime(2027,1,20,10,m,tzinfo=WIB) for m in (45,50)]
+        self.assertEqual([d for d,_ in parse_task_deadlines(html,now)],expected)
+        self.assertEqual([t["due"] for t in parse_tasks(html)],[d.timestamp() for d in expected])
+        self.assertEqual(parse_task_deadlines(table.format(""),now),[])
+        self.assertEqual(parse_tasks(table.format("")),[])
+
+
+    def test_alternate_table_and_task_notice(self):
+        from itats_service import pending_deadlines, WIB
+        from whatsapp import parse_tasks
+        from task_notice import task_notice
+        from datetime import datetime
+        html = """<table id="list"><tr><th>Judul Tugas</th><th>Mata Kuliah</th>
+            <th>Status</th><th>Batas Keterlambatan</th><th>Tenggat</th></tr>
+            <tr><td>BMC dan Branding <small>Minggu ke-13</small></td>
+            <td>Kewirausahaan <small>Kelas: P1</small></td><td>Belum Dikumpulkan</td>
+            <td>2027-01-20 12:46:00</td><td>2027-01-20 10:45:00 Sisa 21 Hari</td></tr></table>"""
+        tasks = parse_tasks(html)
+        rows = pending_deadlines(tasks, datetime(2026,12,30,tzinfo=WIB))
+        expected = "1. BMC dan Branding\n🏫 Kewirausahaan\n⏰ 20 Januari 2027, 10.45 WIB"
+        for name in (tasks[0]["name"], rows[0][1]):
+            msg = task_notice(2, [(tasks[0]["due"],name)])
+            self.assertIn(expected,msg)
+            self.assertIn("untuk 1 tugas",msg)
+        self.assertEqual(pending_deadlines(parse_tasks(html.replace("Belum Dikumpulkan","Dikumpulkan"))),[])
+
+
 class Main(unittest.TestCase):
     def setUp(self):
         self.db=Mock()

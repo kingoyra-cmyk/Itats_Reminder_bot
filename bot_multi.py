@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 
 import database
 import itats_service
+from task_notice import task_notice
 from fuzzy import baca_jam, beban_tugas, urgensi
 
 # UTF-8 support on Windows CMD
@@ -155,13 +156,14 @@ def handle_cek(chat_id: int, text: str = "/cek"):
     elif count == 0:
         tugas_str = "0 tugas (Semua beres! 🎉)"
     else:
-        tugas_str = f"*{count} tugas* yang belum selesai.\n"
-        tugas_str += urgensi(count, jam) if jam is not None else beban_tugas(count)
-
-        tugas_str += "\n" + itats_service.task_deadlines(
+        tasks = []
+        itats_service.task_deadlines(
             count, new_sess or target["session_cookie"], new_xsrf or target.get("xsrf_token"),
-            target.get("cf_clearance"), target.get("user_agent")
+            target.get("cf_clearance"), target.get("user_agent"), tasks=tasks
         )
+        rows = [(due.timestamp(), label) for due,label in itats_service.pending_deadlines(tasks)]
+        tugas_str = task_notice(count, rows).split("\n", 1)[1]
+        tugas_str += "\n\n" + (urgensi(count, jam) if jam is not None else beban_tugas(count))
 
     if p_expired or presensi_list is None:
         presensi_str = "Presensi belum bisa dicek."
@@ -176,7 +178,7 @@ def handle_cek(chat_id: int, text: str = "/cek"):
     hasil_text = (
         f"📋 *STATUS CLASSROOM ITATS HARI INI*\n"
         f"⏰ _Dicek pada: {waktu_str}_\n\n"
-        f"📚 *Status Tugas:*\n"
+        f"📚 *Status Tugas*\n"
         f"{tugas_str}\n\n"
         f"{presensi_str}\n\n"
         f"🔗 [Buka Classroom ITATS](https://classroom.itats.ac.id/mahasiswa/home)"

@@ -207,28 +207,24 @@ def attendance_deadline(text, now=None):
     return deadline.strftime("%d-%m-%Y, %H:%M WIB")
 
 
-def parse_task_deadlines(html, now=None):
+def pending_deadlines(tasks, now=None):
     now = now or datetime.now(WIB)
     rows = []
-    for row in BeautifulSoup(html, "html.parser").select("#table_id tbody tr"):
-        cells = row.find_all("td")
-        if len(cells) < 7:
+    for task in tasks:
+        due = datetime.fromtimestamp(task["due"], WIB)
+        if task["submitted"] or due < now:
             continue
-        status = cells[3].get_text(" ", strip=True).lower()
-        if "belum" not in status or "lewat tenggat" in status:
-            continue
-        try:
-            due = datetime.fromisoformat(cells[6].get_text(strip=True))
-            due = due.astimezone(WIB) if due.tzinfo else due.replace(tzinfo=WIB)
-        except ValueError:
-            continue
-        if due < now:
-            continue
-        course = cells[1].get_text(" ", strip=True).split("Kelas:")[0].strip()
-        title = cells[2].get_text(" ", strip=True).split("Minggu ke-")[0].strip()
-        label = re.sub(r"[*_`\[]", "", f"{course} - {title}")[:100]
-        rows.append((due, label))
+        label = re.sub(r"\s+Kelas\s*:\s*\S+(?= - )|\s+Minggu ke-\d+$", "", task["name"], flags=re.I)
+        rows.append((due, re.sub(r"[*_`\[]", "", label)[:220]))
     return sorted(rows)
+
+
+def parse_task_deadlines(html, now=None):
+    from whatsapp import parse_tasks
+    try:
+        return pending_deadlines(parse_tasks(html), now)
+    except (ValueError, OverflowError):
+        return []
 
 
 def task_deadlines(count, session, xsrf="", cf="", ua="", tasks=None):
@@ -239,15 +235,19 @@ def task_deadlines(count, session, xsrf="", cf="", ua="", tasks=None):
     try:
         response = requests.get(TASK_PAGE, headers=headers, timeout=8, allow_redirects=False)
         if response.status_code == 200:
-            rows = parse_task_deadlines(response.text)
+            from whatsapp import parse_tasks
+            parsed = parse_tasks(response.text)
+            rows = pending_deadlines(parsed)
             if tasks is not None:
-                from whatsapp import parse_tasks
-                try:
-                    tasks.extend(parse_tasks(response.text)[:300])
-                except (ValueError,OverflowError):
-                    pass
+                tasks.extend(parsed[:300])
+            if len(rows) < count:
+                print("Task list incomplete", count, len(parsed), len(rows))
+        else:
+            print("Task list HTTP", response.status_code)
+    except (ValueError, OverflowError):
+        print("Task list layout unavailable")
     except requests.RequestException:
-        pass
+        print("Task list request failed")
     lines = [f"• {label}\n  Batas upload: `{due:%d-%m-%Y, %H:%M} WIB`" for due,label in rows[:8]]
     if len(lines) < count:
         lines.append(f"[Lihat batas tugas lainnya]({TASK_PAGE})" if lines else
