@@ -38,7 +38,13 @@ def dispatch(update,bot,db):
     if not uid or chat.get("type")!="private" or uid!=who.get("id") or not text:
         return
     if contains_session_input(text):
-        return bot.handle_curl_message(uid,who.get("first_name","Teman"),who.get("username",""),text)
+        return bot.handle_curl_message(
+            uid,
+            who.get("first_name", "Teman"),
+            who.get("username", ""),
+            text,
+            message_id=msg.get("message_id"),
+        )
     cmd,_,arg=text.partition(" ")
     personal = text=="/pribadi"
     if personal:
@@ -72,11 +78,10 @@ def dispatch(update,bot,db):
             return bot.send_message(uid,
                 "🎓 <b>Classroom ITATS</b>\n\nKamu sudah mengikuti kelas utama. Tidak perlu login.\n\n"
                 "Beda kelas? Ketuk /pribadi untuk beralih ke akun sendiri. "
-                "Pengingat kelas utama akan berhenti. Siapkan penghubung di laptop.\n\n"
-                "Jangan kirim cookie atau sandi di chat.","HTML")
+                "Pengingat kelas utama akan berhenti, lalu tempel cURL/cookie Classroom kamu di chat.","HTML")
         if not user or mode(user)!="device":
             db.register_subscriber(uid,who.get("first_name","Teman"),who.get("username",""),personal=True)
-            user=db.get_user(uid)
+        return bot.handle_hubungkan(uid)
     if not user:
         return bot.send_message(uid,"Ketik /start untuk mendaftar.")
     if cmd=="/cek" and mode(user)!="device":

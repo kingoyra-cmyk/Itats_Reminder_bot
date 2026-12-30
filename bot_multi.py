@@ -68,6 +68,17 @@ def deliver(payload):
         print("[!] Telegram gagal dihubungi")
         return False
 
+
+def delete_message(chat_id: int, message_id) -> bool:
+    if not message_id or not TELEGRAM_BOT_TOKEN:
+        return False
+    url = TELEGRAM_API_URL + "/deleteMessage"
+    try:
+        res = requests.post(url, json={"chat_id": chat_id, "message_id": message_id}, timeout=10)
+        return res.status_code == 200
+    except Exception:
+        return False
+
 def handle_start(chat_id: int, user_name: str, username: str):
     database.register_subscriber(chat_id, user_name, username, personal=True)
     text = (
@@ -86,20 +97,101 @@ def handle_start(chat_id: int, user_name: str, username: str):
 def handle_hubungkan(chat_id: int):
     user = database.get_user(chat_id)
     if user and user.get("session_cookie"):
-        send_message(chat_id, "Akun Classroom pribadi sudah memiliki sesi. Gunakan /cek untuk memeriksa apakah sesi masih berlaku.", parse_mode="")
+        send_message(
+            chat_id,
+            "Akun Classroom pribadi sudah terhubung. Gunakan /cek untuk memeriksa status tugas & presensi, "
+            "atau langsung tempel cURL/cookie baru jika ingin memperbarui sesi.",
+            parse_mode="",
+        )
         return
-    send_message(chat_id, (
-        "Akun pribadi - belum terhubung.\n\n"
-        "Kamu sudah memilih mode akun pribadi. Pengingat kelas utama tidak akan dikirim ke akunmu.\n\n"
-        "Login Classroom melalui HP boleh dilakukan di https://classroom.itats.ac.id, "
-        "tetapi sesi tersebut tidak otomatis tersambung ke bot. Integrasi login resmi ITATS masih diperlukan.\n\n"
-        "Jangan kirim password, OTP, atau cookie ke bot. Ketik /status untuk melihat status koneksi."
-    ), parse_mode="")
+    guide = (
+        "💻 <b>Hubungkan Akun Classroom (Copy cURL — Mandiri)</b>\n\n"
+        "1. Buka browser (Chrome / Edge / Firefox) di laptop/PC dan pastikan sudah login ke "
+        "<a href=\"https://classroom.itats.ac.id/mahasiswa/home\">classroom.itats.ac.id/mahasiswa/home</a>.\n"
+        "2. Tekan tombol <b>F12</b> di keyboard (atau klik kanan di mana saja ➡️ pilih <b>Inspect</b>).\n"
+        "3. Klik tab <b>Network</b> pada panel inspect yang muncul.\n"
+        "4. Muat ulang halaman dengan menekan <b>F5</b> (Refresh).\n"
+        "5. Pada kolom pencarian atau daftar nama request, cari dan klik kanan pada request bernama <code>home</code>.\n"
+        "6. Pilih <b>Copy ➡️ Copy as cURL</b> (bisa pilih <code>Copy as cURL (bash)</code> atau <code>Copy as cURL (cmd)</code>).\n"
+        "7. <b>Paste (tempelkan)</b> teks panjang cURL tersebut langsung ke chat bot ini dan kirim!\n"
+        "   <i>(Atau tempel langsung teks cookie yang berisi <code>classroomitats_session=...</code>)</i>\n"
+        "8. Bot akan otomatis mengekstrak cookie sesi, memverifikasinya, dan mengaktifkan pemantauan khusus untuk akunmu."
+    )
+    if not send_message(chat_id, guide, parse_mode="HTML"):
+        send_message(chat_id, guide, parse_mode="")
 
 
-def handle_curl_message(chat_id: int, user_name: str, username: str, text: str):
-    # Do not accept account credentials through Telegram.
-    send_message(chat_id, "Jangan kirim cookie atau cURL ke Telegram. Hapus pesan yang berisi data sesi dan gunakan /hubungkan untuk informasi koneksi akun pribadi.", parse_mode="")
+def handle_curl_message(chat_id: int, user_name: str = "Teman", username: str = "", text: str = "", message_id=None):
+    # Hapus pesan berisi cookie/cURL agar tidak menumpuk di riwayat chat (best-effort)
+    deleted = delete_message(chat_id, message_id)
+
+    parsed = itats_service.parse_curl_command(text)
+    session = parsed.get("session", "").strip()
+    xsrf = parsed.get("xsrf", "").strip()
+    cf_clearance = parsed.get("cf_clearance", "").strip()
+    user_agent = parsed.get("user_agent", "") or itats_service.DEFAULT_USER_AGENT
+
+    if not session:
+        send_message(
+            chat_id,
+            "⚠️ Cookie <code>classroomitats_session</code> tidak ditemukan di teks yang kamu kirim.\n\n"
+            "Pastikan kamu menyalin request <code>home</code> lewat <b>Copy ➡️ Copy as cURL</b> "
+            "(atau tempel cookie yang berisi <code>classroomitats_session=...</code>), lalu kirim lagi.\n"
+            "Ketik /hubungkan untuk melihat langkah lengkapnya.",
+            parse_mode="HTML",
+        )
+        return
+
+    count, new_sess, new_xsrf, is_expired = itats_service.check_tasks(
+        session, xsrf, cf_clearance, user_agent
+    )
+
+    if is_expired:
+        send_message(
+            chat_id,
+            "⚠️ Cookie sesi tidak valid atau sudah kedaluwarsa.\n"
+            "Silakan refresh halaman Classroom (<b>F5</b>), ulangi <b>Copy as cURL</b> pada request <code>home</code>, "
+            "lalu tempel lagi ke chat ini.",
+            parse_mode="HTML",
+        )
+        return
+
+    if not isinstance(count, int) or count < 0:
+        send_message(
+            chat_id,
+            "⚠️ Gagal memverifikasi sesi ke server Classroom ITATS saat ini. Silakan coba kirim ulang beberapa saat lagi.",
+            parse_mode="",
+        )
+        return
+
+    final_sess = new_sess or session
+    final_xsrf = new_xsrf or xsrf
+
+    existing = database.get_user(chat_id)
+    if chat_id == ADMIN_CHAT_ID:
+        role = "admin"
+    elif existing and existing.get("role") in ("admin", "co-admin"):
+        role = existing["role"]
+    else:
+        role = "custom"
+
+    database.save_or_update_user(
+        chat_id, user_name, username, final_sess, final_xsrf, cf_clearance, user_agent, role=role
+    )
+    database.update_last_task_count(chat_id, count)
+
+    cleanup_note = (
+        "\n🔒 Pesan berisi cookie sudah otomatis dihapus dari chat."
+        if deleted
+        else "\n🔒 Demi keamanan, hapus pesan berisi cookie yang tadi kamu kirim."
+    )
+    send_message(
+        chat_id,
+        f"✅ *Akun Classroom berhasil terhubung!*\n\n"
+        f"📚 Tugas belum selesai saat ini: *{count} tugas*\n"
+        f"Ketik /cek untuk melihat detail tugas & presensi."
+        f"{cleanup_note}",
+    )
 
 
 def handle_fuzzy(chat_id: int, text: str):
@@ -431,6 +523,8 @@ def handle_update(update):
     # ── Perintah Admin Eksklusif ──
     if msg["chat"].get("type") != "private" or msg["from"].get("id") != chat_id:
         return
+    if itats_service.contains_session_input(text):
+        return handle_curl_message(chat_id, first_name, username, text, message_id=msg.get("message_id"))
     if text.lower() in ("/wa", "/wa putus", "/wa status"):
         send_message(chat_id, "Gunakan /hubungkanwa di bot v2 Baileys.")
     elif text.startswith("/admin") and is_admin(chat_id):
@@ -474,8 +568,6 @@ def handle_update(update):
         handle_logout(chat_id)
     elif text.startswith("/help"):
         handle_start(chat_id, first_name, username)
-    elif "classroom_itats_session" in text or text.lower().startswith("curl"):
-        handle_curl_message(chat_id, first_name, username, text)
     else:
         send_message(
             chat_id,

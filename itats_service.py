@@ -16,12 +16,20 @@ ENDPOINT_HOME = f"{BASE_URL}/mahasiswa/home"
 
 DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0"
 
+SESSION_COOKIE_PATTERN = re.compile(
+    r'(?:^|[;:\s"\'])classroom\s*_?\s*itats\s*_\s*session\s*=\s*([^;"\'\s]+)',
+    re.IGNORECASE,
+)
+
+
 def contains_session_input(text: str) -> bool:
-    """Reject sensitive chat input before dispatch, without storing it."""
-    return bool(re.search(
+    """Detect cURL or cookie/session input before dispatch."""
+    if not text:
+        return False
+    return bool(SESSION_COOKIE_PATTERN.search(text) or re.search(
         r"(?i)\b(?:curl(?:\.exe)?|classroom_?itats_session|cf_clearance|xsrf[-_]token|"
         r"phpsessid|laravel_session|bearer)\b|(?:cookie|authorization|session)\s*[:=]",
-        text or "",
+        text,
     ))
 
 
@@ -34,7 +42,8 @@ def clean_cookie_val(val: str) -> str:
 
 def parse_curl_command(text: str) -> Dict[str, str]:
     """
-    Mengekstrak cookies dan User-Agent dari teks cURL yang di-paste user.
+    Mengekstrak cookies dan User-Agent dari teks cURL (bash/cmd) atau cookie mentah
+    yang di-paste user.
     """
     result = {
         "session": "",
@@ -43,8 +52,10 @@ def parse_curl_command(text: str) -> Dict[str, str]:
         "user_agent": DEFAULT_USER_AGENT
     }
 
-    # Cari classroom_itats_session
-    m_session = re.search(r'classroom_itats_session=([^;\"\'\s]+)', text)
+    if not text:
+        return result
+
+    m_session = SESSION_COOKIE_PATTERN.search(text)
     if m_session:
         result["session"] = clean_cookie_val(m_session.group(1))
 
