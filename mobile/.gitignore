@@ -1,0 +1,7 @@
+dist/
+*.apk
+*.jks
+*.keystore
+google-services.json
+*firebase-adminsdk*.json
+key.properties
