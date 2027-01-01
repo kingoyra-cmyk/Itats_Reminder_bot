@@ -11,8 +11,8 @@ class Cases(unittest.TestCase):
     main_request = test_hybrid.Hybrid.main_request
     wa = test_hybrid.Hybrid.wa
 
-    def start(self, hour=8, minute=0):
-        self.main_cmd("/start",mode="personal")
+    def start(self, hour=8, minute=0, mode="personal"):
+        self.main_cmd("/start",mode=mode)
         with self.bot.db:
             self.bot.q("UPDATE users SET wa='77777@lid' WHERE tg='123'")
         self.base = int(datetime(2032,1,10,hour,minute,tzinfo=sr.WIB).timestamp())
@@ -31,6 +31,56 @@ class Cases(unittest.TestCase):
     def pending(self,minutes):
         due=datetime.fromtimestamp(self.base+minutes*60,sr.WIB)
         self.snap["attendance"]=[dict(mata_kuliah="PBO",batas=due.strftime("%d-%m-%Y, %H:%M WIB"),sudah_hadir=False)]
+
+    def shared_first(self):
+        self.start(mode="shared")
+        self.payload["mode"]="shared"
+        self.pending(240)
+        self.snap["tasks"]=[dict(id="c"*12,name="Shared task",due=self.base+86400,submitted=False)]
+        self.payload["empty"]=False
+        with patch("hybrid_backend.time.time",return_value=self.base):
+            self.assertEqual(self.main_request(**self.payload).json["smart_handled"],["123"])
+        self.payload["mode"]="personal"
+        self.snap.update(tasks=[],attendance=[])
+        self.payload["empty"]=True
+
+    def test_personal_sync_replaces_shared_feed_once(self):
+        self.shared_first()
+        with self.bot.db:
+            self.bot.q("INSERT INTO queue(u,event,ch,addr,body) SELECT id,'bc:test','tg',tg,'hello' FROM users WHERE tg='123'")
+        self.pending(180)
+        self.snap["attendance"][0]["mata_kuliah"]="Basis Data"
+        self.snap["tasks"]=[dict(id="d"*12,name="Personal task",due=self.base+86400,submitted=False)]
+        self.payload["empty"]=False
+        item,=self.sync(1)
+        for phrase in ("Classroom pribadimu","Basis Data","Personal task","Nia"):
+            self.assertIn(phrase,item["text"])
+        self.assertNotIn("Shared task",item["text"])
+        self.assertNotIn("PBO",item["text"])
+        self.wa(op="ack",results=[dict(item,ok=True)])
+        self.assertFalse(self.sync(2))
+        self.assertEqual(self.main_request(**dict(self.payload,mode="shared")).json["smart_handled"],[])
+        self.assertEqual(self.bot.q("SELECT state FROM queue WHERE event='bc:test'").fetchone()[0],"sent")
+        self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE ch='tg' AND state='sent' AND event LIKE 'sr:%' AND (body LIKE '%Basis Data%' OR body LIKE '%Personal task%')").fetchone()[0],2)
+        self.assertTrue(self.sync(161))
+
+    def test_personal_command_then_empty_sync(self):
+        self.shared_first()
+        self.main_cmd("/status",mode="personal")
+        self.assertFalse(self.bot.q("SELECT 1 FROM tasks").fetchone())
+        self.assertFalse(self.bot.q("SELECT 1 FROM attendance").fetchone())
+        self.snap["attendance"]=None
+        self.assertFalse(self.sync(1))
+        self.snap["attendance"]=[]
+        item,=self.sync(2)
+        self.assertIn("Tidak ada presensi tertunda",item["text"])
+        self.assertIn("Belum ada tugas aktif",item["text"])
+
+    def test_multi_target_cannot_switch_shared_feed(self):
+        self.shared_first()
+        res=self.main_request(**dict(self.payload,targets=["123","234"]))
+        self.assertEqual(res.json["smart_handled"],[])
+        self.assertEqual(self.bot.q("SELECT name FROM tasks").fetchone()[0],"Shared task")
 
     def check_once(self, minutes, phrase):
         item,=self.sync(minutes)

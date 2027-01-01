@@ -195,6 +195,35 @@ def make_app(connect=connect_pg, config=None):
         row=db.execute("SELECT value FROM admin_config WHERE name=?",("main:"+str(addr),)).fetchone()
         return row[0] if row else None
 
+    def switch_to_personal(db,addr,uid):
+        # Only discard the previous class feed. Keep the WA link and broadcasts.
+        db.execute("""UPDATE queue SET state='cancel' WHERE u=? AND state='ready' AND
+            (task IS NOT NULL OR event LIKE 'sr:%' OR event LIKE '["attendance",%'
+             OR event LIKE 'task-list:%' OR event LIKE 'task-summary:%' OR event LIKE 'wa_welcome:%')""",(uid,))
+        db.execute("DELETE FROM tasks WHERE u=?",(uid,))
+        db.execute("DELETE FROM attendance WHERE u=?",(uid,))
+        db.execute("DELETE FROM admin_config WHERE name IN (?,?)",("smart:"+str(uid),"task-count:"+str(uid)))
+        pulse(db,"main:"+addr,"personal")
+        if db.execute("SELECT 1 FROM users WHERE id=? AND wa IS NOT NULL",(uid,)).fetchone():
+            pulse(db,"personal-notice:"+addr,secrets.token_hex(12))
+
+    def personal_notice(db,bot,addr,uid,name,now):
+        key="personal-notice:"+addr
+        pending=db.execute("SELECT value FROM admin_config WHERE name=?",(key,)).fetchone()
+        if not pending:
+            return False
+        db.execute("DELETE FROM admin_config WHERE name=?",(key,))
+        targets=bot.recipients(uid,"wa")
+        if not targets:
+            return False
+        greeting=f"Halo, {name}!" if name else "Halo!"
+        status=bot.wa_welcome(uid,now).partition("\n\n")[2]
+        Bot.enqueue(bot,uid,"personal-status:"+pending[0],
+                    f"✅ {greeting} WhatsApp sekarang mengikuti Classroom pribadimu.\n\n"+status,
+                    targets=targets)
+        return True
+
+
     def reply(addr,text,*,formatted=False,buttons=None,main=False):
         payload={"chat_id":addr,"text":text}
         if formatted:
@@ -387,6 +416,12 @@ def make_app(connect=connect_pg, config=None):
                 old=origin(db,addr)
                 if text=="/start":
                     bot.command(ch,addr,"/resume",now)
+                if g.mode!="personal" or text=="/logout":
+                    db.execute("DELETE FROM admin_config WHERE name=?",("personal-notice:"+addr,))
+                elif old=="shared":
+                    user=db.execute("SELECT id FROM users WHERE tg=?",(addr,)).fetchone()
+                    if user:
+                        switch_to_personal(db,addr,user[0])
                 if old!=g.mode and g.mode=="device":
                     db.execute("DELETE FROM admin_config WHERE name='task-count:' || (SELECT id FROM users WHERE tg=?)",(addr,))
                     for table in ("tasks","attendance","queue"):
@@ -488,13 +523,18 @@ def make_app(connect=connect_pg, config=None):
                 bot=Mirror(db,env["REMINDER_KEY"].encode(),env["ADMIN_TG"])
                 for addr in data["targets"]:
                     with db:
-                        if origin(db,addr)!=data["mode"]:
-                            continue
                         row=db.execute("""SELECT id FROM users WHERE tg=? AND paused=0 AND session IS NULL
                             AND NOT EXISTS(SELECT 1 FROM local_sync WHERE u=users.id AND device_hash IS NOT NULL)"""+lock_row,(addr,)).fetchone()
                         if not row:
                             continue
                         uid=row[0]
+                        source=origin(db,addr)
+                        if source!=data["mode"]:
+                            # Main sends an individual target for each personal sync.
+                            if not (source=="shared" and data["mode"]=="personal" and managed
+                                    and data["targets"]==[addr] and addr in names):
+                                continue
+                            switch_to_personal(db,addr,uid)
                         if snap["attendance"] is not None:
                             db.execute("UPDATE queue SET state='cancel' WHERE u=? AND state='ready' AND event LIKE 'session-expired:%'",(uid,))
                         if data.get("empty") and data["snapshot"]["tasks"] == []:
@@ -519,8 +559,14 @@ def make_app(connect=connect_pg, config=None):
                             elif isinstance(summary,dict) and type(summary.get("count")) is int and 0<summary["count"]<=10000:
                                 total=summary["count"]
                                 pulse(db,count_key,total)
-                            smart.schedule(bot,uid,snap,time.time(),names.get(addr,""),total,
-                                           data.get("known_attendance",[]),data.get("known_count",0))
+                            now=time.time()
+                            name=names.get(addr,"")
+                            combined=(data["mode"]=="personal" and total is not None
+                                      and snap["attendance"] is not None
+                                      and personal_notice(db,bot,addr,uid,name,now))
+                            smart.schedule(bot,uid,snap,now,name,total,
+                                           data.get("known_attendance",[]),data.get("known_count",0),
+                                           combined_wa=combined)
                             handled.append(addr)
                             continue
                         if data.get("empty") or snap["tasks"]:

@@ -72,7 +72,7 @@ def message(kind, name, title, due, now, reason, count=False):
     return "\n".join(lines + ["", "🔗 " + link])
 
 
-def schedule(bot, uid, snap, now, name="", count=None, known=(), known_count=0):
+def schedule(bot, uid, snap, now, name="", count=None, known=(), known_count=0, *, combined_wa=False):
     """Only a confirmed snapshot may start, reschedule or close an event."""
     q = bot.q
     cfg = settings(q)
@@ -125,6 +125,8 @@ def schedule(bot, uid, snap, now, name="", count=None, known=(), known_count=0):
             rec.update(last=now, stage=stage, n=rec["n"]+1)
             rec["event"] = rec["ref"] + ":" + str(rec["n"])
             for u, channel, addr in targets:
+                if combined_wa and channel == "wa":
+                    continue
                 q("INSERT INTO queue(u,event,ch,addr,body,task) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
                   (u, rec["event"], channel, addr, text, task_id))
         for tag, prior in old.items():
