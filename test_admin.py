@@ -23,11 +23,10 @@ class Panel(unittest.TestCase):
         self.assertFalse(set(state["logs"][0]) & {"body","addr"})
         self.post("/logout")
         self.assertEqual(self.c.get("/api/state").status_code,401)
-    def test_weights(self):
+    def test_no_weight_settings(self):
         self.login()
-        for weights,status in [([1,2,3,4],400),([10,20,30,40],200)]:
-            self.assertEqual(self.post("/api/action",op="weights",weights=weights).status_code,status)
-        self.assertEqual(self.c.get("/api/state").json["weights"],[10,20,30,40])
+        self.assertNotIn("weights", self.c.get("/api/state").json)
+        self.assertEqual(self.post("/api/action",op="weights",weights=[50,20,10,20]).status_code,400)
     def test_broadcast(self):
         self.login()
         draft=self.post("/api/action",op="preview",text="tes",channel="both").json

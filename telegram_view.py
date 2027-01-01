@@ -1,7 +1,6 @@
 """Format Telegram khusus v2. Data pengguna selalu di-escape."""
 from datetime import datetime, timedelta, timezone
 from html import escape
-from fuzzy import baca_jam, urgensi
 from classroom_device import issue_code
 
 WIB = timezone(timedelta(hours=7))
@@ -10,13 +9,6 @@ WIB = timezone(timedelta(hours=7))
 def format_telegram(db, msg, answer):
     command, _, arg = msg["text"].strip().partition(" ")
     arg = arg.strip()
-    if command == "/fuzzy":
-        try:
-            count, hours = arg.split()
-            result = urgensi(int(count), baca_jam(hours)).replace("*", "")
-        except ValueError:
-            return "Contoh simulasi: /fuzzy 5 6 untuk 5 tugas dengan sisa waktu 6 jam."
-        return "📊 <b>Simulasi urgensi tugas</b>\n" + escape(result)
     if command not in ("/start", "/status", "/cek", "/hubungkan"):
         return None
     uid, linked, wa, paused, consent = db.execute(
@@ -75,9 +67,7 @@ def format_telegram(db, msg, answer):
             "• /hubungkanwa – Tautkan WhatsApp",
             "• /putuswa – Putuskan tautan WhatsApp",
             "• /logout – Hapus sesi, tugas tersimpan, dan tautan WhatsApp",
-            "• /cek 6 – Hitung urgensi jika tersisa 6 jam",
             "• /prioritas – Lihat urutan prioritas tugas",
-            "• /fuzzy 5 6 – Simulasikan 5 tugas dengan sisa 6 jam",
             "",
             "📢 Pengumuman otomatis untuk akun baru · /stop untuk berhenti · /ikut untuk kembali",
         ])
@@ -96,11 +86,6 @@ def format_telegram(db, msg, answer):
         summary = "0 tugas aktif di data tersimpan (Semua beres! 🎉)" if row else "Belum ada tugas aktif di data tersimpan."
     else:
         summary = f"<b>{count} tugas</b> yang belum selesai.\n"
-        if arg:
-            try:
-                summary += escape(urgensi(count,baca_jam(arg)).replace("*",""))+"\n"
-            except ValueError:
-                return "Contoh: /cek 6 jika deadline terdekat 6 jam lagi."
         summary += escape(tasks[:2350].replace("�","·"))
     return ("📋 <b>STATUS CLASSROOM ITATS HARI INI</b>\n"
             f"⏰ <i>Dicek pada: {now:%d-%m-%Y, %H:%M} WIB</i>\n{classroom}\n\n"

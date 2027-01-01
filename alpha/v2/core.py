@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 from cryptography.fernet import Fernet
 from AI_Reminder import WIB, stamp
-from .priority import sugeno, label
+from .priority import label
 
 
 class Expired(Exception):
@@ -38,10 +38,6 @@ class Bot:
         CREATE TABLE IF NOT EXISTS admin_config(name TEXT PRIMARY KEY,value TEXT);
         CREATE TABLE IF NOT EXISTS seen(k TEXT PRIMARY KEY);
         """)
-
-    def weights(self):
-        row = self.q("SELECT value FROM admin_config WHERE name='weights'").fetchone()
-        return json.loads(row[0]) if row else [50,20,10,20]
 
     def connect(self, u, secret):
         # Dipanggil hanya setelah modul kampus memvalidasi kepemilikan sesi.
@@ -185,28 +181,22 @@ class Bot:
                 self.q("UPDATE users SET next=? WHERE id=?", (now + delay, u))
 
     def reminders(self, now):
-        weights = self.weights()
         with self.db:
-            for u, k, name, due, d, e, p, rev in self.q(
-                """SELECT u,k,name,due,difficulty,estimate,progress,revision
+            for u, k, name, due, rev in self.q(
+                """SELECT u,k,name,due,revision
                  FROM tasks JOIN users ON users.id=u WHERE done=0 AND paused=0 AND due>? AND noticed<=?
                 AND (k LIKE 'manual-%' OR NOT EXISTS
                     (SELECT 1 FROM admin_config WHERE name='smart:' || users.id))""",
                 (now, now - 1800),
             ):
                 h = (due - now) / 3600
-                score = sugeno(h, d, e, p, weights)
-                stages = (
-                    [1, 24]
-                    + ([3, 6] if score >= 60 else [])
-                    + ([72] if score >= 80 else [])
-                )
+                stages = (1, 24)
                 stage = min((x for x in stages if h <= x), default=None)
                 if stage:
                     self.enqueue(
                         u,
                         json.dumps([k, rev, stage]),
-                        f"Pengingat · {name}\nBatas {stamp(due)} · Prioritas {score}/100 ({label(score)})",
+                        f"Pengingat · {name}\nBatas {stamp(due)} · Prioritas {label(h)}",
                         k,
                     )
             self.q(
@@ -396,22 +386,13 @@ class Bot:
                 attendance = row[0] if row else "Presensi belum tersinkron hari ini."
                 if cmd == "/presensi":
                     return attendance[:3900]
-                weights = self.weights()
-                tasks = sorted(
-                    [
-                        (
-                            sugeno((due - now) / 3600, d, e, p, weights),
-                            f"{k} · {name} · {stamp(due)}",
-                        )
-                        for k, name, due, d, e, p in self.q(
-                            "SELECT k,name,due,difficulty,estimate,progress FROM tasks WHERE u=? AND done=0 AND due>?",
-                            (u, now),
-                        )
-                    ],
-                    reverse=True,
+                tasks = self.q(
+                    "SELECT k,name,due FROM tasks WHERE u=? AND done=0 AND due>? ORDER BY due,k",
+                    (u, now),
                 )
                 summary = (
-                    "\n".join(f"{s}/100 ({label(s)}) · {t}" for s, t in tasks)[:3900]
+                    "\n".join(f"{label((due-now)/3600)} · {k} · {name} · {stamp(due)}"
+                              for k,name,due in tasks)[:3900]
                     or "Belum ada tugas aktif."
                 )
                 return (summary[:2900] + "\n\n" + attendance[:1000]) if cmd == "/cek" else summary

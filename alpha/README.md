@@ -2,7 +2,7 @@
 
 # ITATS Reminder v2.0 alpha
 
-Versi uji terpisah dari AI_Reminder.py. Berkas lama dan pengujiannya dipertahankan. Versi lama menggunakan Tsukamoto dan data simulasi. Versi baru memakai Sugeno. Belum ada migrasi database, deployment, maupun koneksi ke Classroom ITATS.
+Versi simulasi dan bot v2 mengurutkan tugas berdasarkan tenggat.
 
 ## Mulai dari simulasi tanpa akun
 
@@ -57,8 +57,8 @@ Jalankan v2.run.main(fetch) dari modul integrasi. Fungsi fetch(uid, secret) mema
 
 ## Perilaku dan batasan
 
-- Tugas baru dan perubahan tenggat masuk antrean setiap kanal aktif tanpa menunggu skor. Pemeriksaan terjadwal 5 menit pada 06–21 WIB, 10 menit pada 21–24 WIB, 30 menit pada 00–06 WIB, atau 5 menit dalam enam jam terakhir. Pemrosesan berurutan per kelompok 10 akun. Durasi aktual dipengaruhi jaringan dan antrean.
-- Sugeno orde nol memakai 81 kombinasi, bobot urgensi 50%, kesulitan 20%, estimasi 10% dan sisa progres 20%. Default 5/10, 4 jam, progres 0%. Ini parameter usulan. Pengingat paling dekat yang berlaku pada 24 dan 1 jam, tambahan 6 dan 3 jam untuk skor minimal 60 serta 72 jam untuk skor minimal 80. Ada jeda awal 30 menit. Tugas submitted berhenti diingatkan.
+- Tugas baru dan perubahan tenggat masuk antrean setiap kanal aktif. Pemeriksaan terjadwal 5 menit pada 06–21 WIB, 10 menit pada 21–24 WIB, 30 menit pada 00–06 WIB, atau 5 menit dalam enam jam terakhir. Pemrosesan berurutan per kelompok 10 akun. Durasi aktual dipengaruhi jaringan dan antrean.
+- Prioritas mengikuti tenggat. Pengingat dasar memakai ambang 24 jam dan 1 jam, dengan jeda awal 30 menit. Smart Reminder mengelola jadwal tersendiri.
 - Tiga upaya per pengiriman antrean. Timeout setelah server menerima pesan masih bisa menghasilkan duplikat. Belum ada jaminan pengiriman tepat sekali, pemulihan otomatis proses Node yang mati, atau ketersediaan 24 jam. WA yang belum siap dapat menghabiskan jatah percobaan. Gunakan bot khusus uji.
 - Simulasi 200 akun mengukur pemisahan tujuan di memori. Belum mengukur beban API, blocking jaringan, koneksi, tarif, maupun kapasitas cloud. Riwayat perlu aturan retensi sebelum produksi. Belum ada broadcast per kelas, lampiran, penjadwalan broadcast atau halaman admin online. Target hosting gratis belum divalidasi.
 - Untuk kembali ke demo lama, hentikan v2 dan jalankan python AI_Reminder.py --demo. Dokumentasi awal ada di README_lama.md.

@@ -9,7 +9,6 @@ from telegram_view import format_telegram
 import classroom_device
 import smart_reminder as smart
 from task_notice import WIB
-from fuzzy import baca_jam, beban_tugas, urgensi
 from datetime import datetime
 import hashlib
 
@@ -384,15 +383,6 @@ def make_app(connect=connect_pg, config=None):
             total=max(count,len(rows))
             if not total:
                 answer="📚 *Status Tugas*\nBelum ada tugas aktif di data tersinkron."
-            elif len(parts)>1:
-                try:
-                    answer+="\n\n"+urgensi(total,baca_jam(parts[1]))
-                except ValueError:
-                    return "Masukkan sisa jam, misalnya /cek 6."
-            elif len(rows)<total:
-                answer+="\n\n"+beban_tugas(total)
-            else:
-                answer+="\n\n"+urgensi(total,(rows[0][1]-now)/3600)
             stamp=datetime.fromtimestamp(now,WIB).strftime("%d-%m-%Y, %H:%M WIB")
             attendance=bot.command("wa",addr,"/presensi",now)[:900]
             label="Presensi" if attendance.startswith(("Tidak ada presensi","Presensi belum")) else "Belum Presensi"

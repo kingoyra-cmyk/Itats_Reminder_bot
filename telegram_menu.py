@@ -7,9 +7,8 @@ GROUPS = (
     ("📚 Kuliah", (
         ("cek", "Cek tugas dan presensi hari ini"),
         ("status", "Lihat koneksi dan status pengingat"),
-        ("prioritas", "Urutkan tugas berdasarkan urgensi"),
+        ("prioritas", "Urutkan tugas berdasarkan tenggat"),
         ("nilai", "Atur kesulitan, durasi, dan progres tugas"),
-        ("fuzzy", "Simulasikan urgensi tugas"),
     )),
     ("🔔 Notifikasi", (
         ("pause", "Jeda pengingat"),
@@ -34,7 +33,6 @@ def help_text():
     sections=["<b>Panduan ITATS Reminder</b>"]
     for title,items in GROUPS:
         sections.append("<b>"+title+"</b>\\n"+"\\n".join(f"/{key}  ·  {desc}" for key,desc in items))
-    sections.append("<b>Contoh</b>\\n/cek 6  ·  Sisa waktu 6 jam\\n/fuzzy 5 6  ·  5 tugas, sisa 6 jam\\n/nilai ID 7 3 50  ·  Kesulitan 7/10, 3 jam, progres 50%\\nAmbil ID tugas dari /prioritas.")
     return "\\n\\n".join(sections)
 
 

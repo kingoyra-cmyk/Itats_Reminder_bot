@@ -1,6 +1,6 @@
 import unittest
 from demo import link, Bot, Fernet, Expired
-from v2.core import sugeno
+from v2.priority import label
 
 
 class Multi(unittest.TestCase):
@@ -82,8 +82,19 @@ class Multi(unittest.TestCase):
             )
 
     def test_priority(self):
-        self.assertEqual(sugeno(1, 10, 12, 0), 100)
-        self.assertEqual(sugeno(144, 1, 1, 100), 0)
+        for hours,expected in [(0,"Lewat tenggat"),(.99,"Mendesak"),(1,"High"),
+                               (23.99,"High"),(24,"Medium"),(72,"Medium"),(72.01,"Low")]:
+            self.assertEqual(label(hours), expected)
+
+    def test_deadline_order_across_channels(self):
+        tasks=[dict(id=str(i),name=name,due=hours*3600) for i,(name,hours) in
+               enumerate([("Later",90),("Soon",3),("First",0.5),("Middle",48)])]
+        self.b.sync(self.a,tasks,0)
+        for channel,addr in [("tg","a"),("wa","wa")]:
+            result=self.b.command(channel,addr,"/prioritas",0)
+            self.assertEqual([line.split()[0] for line in result.splitlines()],
+                             ["Mendesak","High","Medium","Low"])
+            self.assertNotIn("First",self.b.command(channel,addr,"/prioritas",1800))
 
     def test_200(self):
         for i in range(200):

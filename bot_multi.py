@@ -9,7 +9,6 @@ from dotenv import load_dotenv
 import database
 import itats_service
 from task_notice import task_notice
-from fuzzy import baca_jam, beban_tugas, urgensi
 
 # UTF-8 support on Windows CMD
 if sys.platform.startswith('win'):
@@ -89,7 +88,6 @@ def handle_start(chat_id: int, user_name: str, username: str):
         "/pause - Jeda pengingat\n"
         "/resume - Lanjutkan pengingat\n"
         "/logout - Berhenti berlangganan\n"
-        "/fuzzy 5 6 - Simulasi urgensi"
     )
     send_message(chat_id, text, parse_mode="")
 
@@ -194,24 +192,7 @@ def handle_curl_message(chat_id: int, user_name: str = "Teman", username: str = 
     )
 
 
-def handle_fuzzy(chat_id: int, text: str):
-    try:
-        _, tugas, jam = text.split()
-        jumlah = int(tugas)
-        hasil = urgensi(jumlah, baca_jam(jam))
-    except ValueError:
-        send_message(chat_id, "Contoh simulasi: /fuzzy 5 6 untuk 5 tugas dan sisa 6 jam.")
-        return
-    send_message(chat_id, f"*Simulasi* • {jumlah} tugas\n{hasil}")
-
-
 def handle_cek(chat_id: int, text: str = "/cek"):
-    args = text.split()[1:]
-    try:
-        jam = baca_jam(" ".join(args)) if args else None
-    except ValueError:
-        send_message(chat_id, "Gunakan /cek atau /cek 6 jika deadline terdekat 6 jam lagi.")
-        return
     user = database.get_user(chat_id)
     target = user
     if user and not user.get("session_cookie") and user.get("account_mode")=="shared":
@@ -257,7 +238,6 @@ def handle_cek(chat_id: int, text: str = "/cek"):
         )
         rows = [(due.timestamp(), label) for due,label in itats_service.pending_deadlines(tasks)]
         tugas_str = task_notice(count, rows).split("\n", 1)[1]
-        tugas_str += "\n\n" + (urgensi(count, jam) if jam is not None else beban_tugas(count))
 
     if p_expired or presensi_list is None:
         presensi_str = "Presensi belum bisa dicek."
@@ -556,8 +536,6 @@ def handle_update(update):
         handle_start(chat_id, first_name, username)
     elif text.startswith("/cek") or text.startswith("/tugas") or text.startswith("/presensi"):
         handle_cek(chat_id, text)
-    elif text.split("@")[0].split()[:1] == ["/fuzzy"]:
-        handle_fuzzy(chat_id, text)
     elif text.startswith("/status"):
         handle_status(chat_id)
     elif text.startswith("/pause"):

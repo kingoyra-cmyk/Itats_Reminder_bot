@@ -77,9 +77,8 @@ def create_app(path, demo=False, password="", connect=None):
             WHEN event LIKE '["attendance",%' THEN 'Presensi' ELSE 'Sistem' END AS kind
             FROM queue ORDER BY id DESC LIMIT 300""")]
         counts=dict(q("SELECT state,count(*) FROM queue GROUP BY state"))
-        runtime=dict(q("SELECT name,value FROM admin_config WHERE name IN ('weights','pulse','wa','tg')"))
+        runtime=dict(q("SELECT name,value FROM admin_config WHERE name IN ('pulse','wa','tg')"))
         return jsonify(demo=demo,users=users,logs=logs,counts=counts,smart=smart.settings(q),
-            weights=json.loads(runtime.get("weights","[50,20,10,20]")),
             worker=demo or time.time()-float(runtime.get("pulse",0))<90,
             wa=runtime.get("wa")=="1",tg=demo or time.time()-float(runtime.get("tg",0))<90)
 
@@ -123,11 +122,6 @@ def create_app(path, demo=False, password="", connect=None):
                 if not smart.valid(cfg):
                     abort(400)
                 q("INSERT INTO admin_config(name,value) VALUES('smart-settings',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",(json.dumps(cfg),))
-            elif op=="weights":
-                w=a.get("weights")
-                if not isinstance(w,list) or len(w)!=4 or not all(type(x)==int and 0<=x<=100 for x in w) or sum(w)!=100:
-                    abort(400)
-                q("INSERT INTO admin_config VALUES('weights',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",(json.dumps(w),))
             elif op in ("preview","send","cancel"):
                 q("DELETE FROM drafts WHERE until<=?",(now,))
                 if op=="preview":

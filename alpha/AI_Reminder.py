@@ -1,6 +1,9 @@
 """AI_Reminder | python AI_Reminder.py --demo atau python AI_Reminder.py"""
 import getpass
-import itertools
+if __package__:
+    from .v2.priority import LABELS, level
+else:
+    from v2.priority import LABELS, level
 import json
 import os
 from pathlib import Path
@@ -15,17 +18,16 @@ WIB = timezone(timedelta(hours=7))
 TASKS = [
     ("PBO", "Evaluasi Bab 9", 8, [8, 9, 9]),
     ("Basis Data", "Laporan praktikum SQL", 48, [5, 6, 5]),
-    ("AI", "Resume materi fuzzy", 144, [2, 2, 2]),
+    ("AI", "Resume materi AI", 144, [2, 2, 2]),
 ]
-LABELS = ["LOW", "MEDIUM", "HIGH"]
-INTERVAL = [24, 12, 3]
+INTERVAL = [24, 12, 3, 1]
 QUESTIONS = ["Seberapa sulit memahami materi?", "Berapa lama pengerjaannya? (1–3 <1 jam, 4–7 1–3 jam, 8–10 >3 jam)", "Seberapa rumit tahap pengerjaannya?"]
 MENU = [["/cek", "/tugas", "/presensi"], ["/kesulitan", "/hitung", "/selesai"], ["/hadir", "/status", "/bantuan"]]
 HELP = """AI_Reminder · Data simulasi
 /cek — prioritas tugas dan presensi
 /tugas atau /prioritas — urutan tugas
 /kesulitan 1 — nilai tugas #1 lewat 3 pertanyaan
-/hitung 1 — rincian Fuzzy Tsukamoto
+/hitung 1 — rincian tenggat
 /selesai 1 — tandai tugas #1 selesai
 /presensi dan /hadir — cek dan tandai presensi dummy
 /riwayat — 10 perubahan label terakhir
@@ -33,29 +35,6 @@ HELP = """AI_Reminder · Data simulasi
 /status — status bot
 /batal — batalkan penilaian
 /reset — buat ulang data dummy pribadi"""
-
-def memberships(x, a, b, c):
-    left = max(0, min(1, (b-x)/(b-a)))
-    right = max(0, min(1, (x-b)/(c-b)))
-    return left, 1-left-right, right
-
-def infer(hours, count, difficulty):
-    # Urutan waktu jauh, sedang, dekat agar indeks besar lebih mendesak.
-    inputs = (memberships(hours, 12, 72, 168)[::-1],
-              memberships(count, 1, 5, 10), memberships(difficulty, 1, 5, 10))
-    rules = []
-    for r, (i,j,k) in enumerate(itertools.product(range(3), repeat=3), 1):
-        alpha = min(inputs[0][i], inputs[1][j], inputs[2][k])
-        if alpha <= 0:
-            continue
-        # Konsekuen linear monoton naik pada [L, L+10].
-        lower = 25*i + 10*j + 10*k
-        z = lower + 10*alpha
-        rules.append((r, alpha, z))
-    numerator = sum(a*z for _,a,z in rules)
-    denominator = sum(a for _,a,_ in rules)
-    score = round(numerator/denominator, 2)
-    return score, int(score >= 40)+int(score >= 70), rules
 
 def stamp(t):
     return datetime.fromtimestamp(t, WIB).strftime("%d/%m %H:%M WIB")
@@ -73,14 +52,14 @@ def ranked(s, now):
     for t in active:
         h = (t["due"]-now)/3600
         d = sum(t["values"])/3
-        score, label, rules = infer(h, len(active), d)
+        label = level(h)
         if label != t["label"]:
-            s["history"] = (s["history"]+[f"{stamp(now)} · #{t['id']} {LABELS[label]} ({score:.2f})"])[-10:]
+            s["history"] = (s["history"]+[f"{stamp(now)} · #{t['id']} {LABELS[label]}"])[-10:]
             t["label"] = label
-        line = (f"#{t['id']} {LABELS[label]} · {score:.2f}\n{t['name']}\n"
+        line = (f"#{t['id']} {LABELS[label]}\n{t['name']}\n"
                 f"Batas {stamp(t['due'])} · {h:.2f} jam lagi · Kesulitan {d:.2f}/10")
-        rows.append((score,t,line,rules))
-    return sorted(rows, key=lambda row: (-row[0],row[1]["due"]))
+        rows.append((h,t,line,label))
+    return sorted(rows, key=lambda row: (row[0],row[1]["id"]))
 
 def attendance(s, now):
     status = "Sudah hadir" if s["present"] else "Ditutup" if now>=s["close"] else "Belum hadir · /hadir"
@@ -140,7 +119,7 @@ def respond(s, message, now):
     if cmd in ("/kesulitan","/hitung","/selesai"):
         if len(args)!=2:
             return "Pilih tugas aktif\n"+"\n".join(f"{cmd} {t['id']} · {t['name']}" for _,t,_,_ in rows) if rows else "Tidak ada tugas aktif."
-        for score,t,line,rules in rows:
+        for _,t,line,_ in rows:
             if str(t["id"]) != args[1]:
                 continue
             if cmd == "/kesulitan":
@@ -149,11 +128,7 @@ def respond(s, message, now):
             if cmd == "/selesai":
                 t["done"] = True
                 return "Tugas ditandai selesai.\n"+respond(s,"/tugas",now)
-            details = [line, f"Jumlah aktif {len(rows)} · Nilai {t['values']}",
-                       f"Tsukamoto · {len(rules)} dari 27 aturan aktif"]
-            details.extend(f"R{r} α={a:.4f} z={z:.4f}" for r,a,z in rules)
-            details.append(f"Σαz / Σα = {sum(a*z for _,a,z in rules):.5f} / {sum(a for _,a,_ in rules):.5f} ≈ {score:0.2f}")
-            return "\n".join(details)
+            return line+"\nPrioritas mengikuti sisa waktu sebelum tenggat."
         return "Nomor tugas tidak aktif. Cek /tugas."
     if cmd in ("/presensi","/hadir"):
         if cmd == "/hadir" and now<s["close"]:

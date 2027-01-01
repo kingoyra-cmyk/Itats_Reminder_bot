@@ -169,7 +169,7 @@ class Main(unittest.TestCase):
         self.send("/help")
         self.link.assert_not_called()
         self.db.set_user_status.assert_not_called()
-        self.assertIn("/fuzzy 5 6", self.bot.send_message.call_args.args[1])
+        self.assertNotIn("/fuzzy", self.bot.send_message.call_args.args[1])
 
     def test_private_commands(self):
         import telegram_menu as menu

@@ -51,7 +51,7 @@ wa:'M4 17a9 9 0 1 1 4 3l-5 1z M8 8q1 7 8 8l1-2-3-1-1 1-3-3 1-1-1-3z',
 exit:'M10 3H4v18h6M10 12h12m-5-5 5 5-5 5'}
 const icon=k=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>'
 let data,page=0,timer,offset=0,filter='',query=''
-const names=['Ringkasan','Pengguna','Broadcast','Riwayat','Fuzzy Sugeno','Smart Reminder'], pill=(t,c='')=>'<span class="pill '+c+'">'+t+'</span>', btn=(t,p)=>'<button class="link" onclick="go('+p+')">'+t+' →</button>'
+const names=['Ringkasan','Pengguna','Broadcast','Riwayat','Smart Reminder'], pill=(t,c='')=>'<span class="pill '+c+'">'+t+'</span>', btn=(t,p)=>'<button class="link" onclick="go('+p+')">'+t+' →</button>'
 $('#logo').innerHTML=icon('bell');$('#refresh').innerHTML=icon('reload');$('#exit').innerHTML=icon('exit')+'Keluar'
 function toast(t){$('#toast').hidden=false;$('#toast').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('#toast').hidden=true,4000)}
 async function api(path,body){
@@ -64,7 +64,7 @@ $('#login').onsubmit=async e=>{e.preventDefault();if(await api('/login',{passwor
 $('#exit').onclick=async()=>{await api('/logout',{});location.reload()}
 async function load(){data=await api('/api/state');if(!data)return;$('#login').hidden=true;$('#app').hidden=false;$('#exit').hidden=data.demo;$('#mode').innerHTML=data.demo?pill('Data simulasi','warn'):pill('Database v2','good');$('#time').textContent='Diperbarui '+new Date().toLocaleTimeString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB';render()}
 $('#refresh').onclick=()=>load()
-function go(p){page=p;offset=0;query='';filter='';render();window.scrollTo(0,0)}
+function go(p){page=p===5?4:p;offset=0;query='';filter='';render();window.scrollTo(0,0)}
 function table(cols,rows){return '<div class="scroll"><table><thead><tr>'+cols.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+(rows.join('')||'<tr><td colspan="6">Belum ada data yang sesuai.</td></tr>')+'</tbody></table></div>'}
 const id=u=>'MHS-'+String(u).padStart(3,'0'),channel=c=>c==='tg'?'Telegram':'WhatsApp',states={ready:['Menunggu','warn'],sent:['Terkirim','good'],failed:['Gagal','bad'],cancel:['Dibatalkan','']}
 function history(rows){return table(['Pengguna','Notifikasi','Kanal','Status'],rows.map(r=>'<tr><td>'+id(r.u)+'</td><td>'+r.kind+'</td><td>'+channel(r.ch)+'</td><td>'+pill(...states[r.state])+'</td></tr>'))}
@@ -91,19 +91,18 @@ async function saveSmart(e){
  try{if(await action({op:'smart',settings})){data.smart=settings;toast('Pengaturan pengingat tersimpan')}}finally{button.disabled=false}
 }
 function render(){
-$('nav').innerHTML=names.map((n,i)=>'<button class="'+(page===i?'selected':'')+'" onclick="go('+i+')">'+icon(['grid','users','meg','clock','sliders','bell'][i])+n+'</button>').join('')
+$('nav').innerHTML=names.map((n,i)=>'<button class="'+(page===i?'selected':'')+'" onclick="go('+i+')">'+icon(['grid','users','meg','clock','bell'][i])+n+'</button>').join('')
 const u=data.users,c=data.counts,active=u.filter(x=>!x.paused).length,linked=u.filter(x=>x.linked).length
-let h='<div class="bar"><div><h1>'+names[page]+'</h1><small>'+['Aktivitas bot dan pengiriman notifikasi','Kelola pengingat setiap mahasiswa','Kirim pengumuman kepada pengguna yang sudah menyetujui','Maksimal 300 pengiriman terbaru','Atur kontribusi setiap variabel terhadap skor prioritas','Atur pengingat Telegram dan WhatsApp untuk semua pengguna'][page]+'</small></div>'+(page===0?'<button class="blue" onclick="go(2)">'+icon('plus')+'Buat broadcast</button>':'')+'</div>'
+let h='<div class="bar"><div><h1>'+names[page]+'</h1><small>'+['Aktivitas bot dan pengiriman notifikasi','Kelola pengingat setiap mahasiswa','Kirim pengumuman kepada pengguna yang sudah menyetujui','Maksimal 300 pengiriman terbaru','Atur pengingat Telegram dan WhatsApp untuk semua pengguna'][page]+'</small></div>'+(page===0?'<button class="blue" onclick="go(2)">'+icon('plus')+'Buat broadcast</button>':'')+'</div>'
 if(!page){
 h+='<section class="cards">'+[['Pengguna',u.length,active+' aktif','users','#285be8','#ebf1ff'],['Sesi Classroom',linked,'Sesi tersimpan','link','#087f66','#e3f7ef'],['WhatsApp',u.filter(x=>x.whatsapp).length,'Akun tertaut','wa','#7854d9','#f2edff'],['Terkirim',c.sent||0,'Diterima layanan','check','#b26a13','#fff3e1']].map(([n,v,l,i,col,bg])=>'<div class="panel pad"><div class="bar">'+n+'<span class="tile" style="color:'+col+';background:'+bg+'">'+icon(i)+'</span></div><div class="metric">'+v+'</div><small>'+l+'</small></div>').join('')+'</section>'
 h+='<section class="panel pad" id="quick"><h2>Ingatkan sekarang</h2><p>Telegram dan WhatsApp hanya mengingatkan yang belum selesai setelah sinkronisasi berikutnya. Permintaan berlaku 15 menit.</p><div class="choices"><select aria-label="Penerima pengingat" id="audience"><option value="all">Semua pengguna aktif</option>'+u.filter(x=>!x.paused).map(x=>'<option value="'+x.id+'">'+id(x.id)+'</option>').join('')+'</select><button class="blue" data-kind="a">Ingatkan presensi</button><button class="blue" data-kind="t">Ingatkan tugas</button></div><output role="status"></output></section>'
 h+='<div class="layout"><section class="panel"><div class="bar pad"><h2>Notifikasi terbaru</h2>'+btn('Lihat semua',3)+'</div>'+history(data.logs.slice(0,7))+'</section><div class="split"><section class="panel pad"><h2>Status layanan</h2>'+[['tg','Telegram',data.tg],['wa','WhatsApp',data.wa&&data.worker],['server','Worker',data.worker]].map(([i,n,ok])=>'<div class="bar line"><div class="row"><span class="mini '+i+'" '+(i==='server'?'style="background:#465978"':'')+'>'+icon(i)+'</span><b>'+n+'</b></div>'+pill(ok?'Aktif':'Belum aktif',ok?'good':'')+'</div>').join('')+'</section><section class="panel pad"><h2>Antrean pengiriman</h2>'+['ready','failed','cancel'].map(k=>'<div class="bar line">'+states[k][0]+'<b>'+(c[k]||0)+'</b></div>').join('')+'</section></div></div>'
 }else if(page===1||page===3){
 h+='<section class="panel" style="margin-top:23px"><div class="bar pad"><input class="search" placeholder="Cari ID mahasiswa" aria-label="Cari ID mahasiswa"><select aria-label="Filter status"><option value="">Semua status</option>'+(page===1?'<option value="0">Aktif</option><option value="1">Dijeda</option>':Object.keys(states).map(k=>'<option value="'+k+'">'+states[k][0]+'</option>').join(''))+'</select></div><div id="results"></div></section>'
-}else if(page===5){h+=smartPanel()}else if(page===2){
+}else if(page===4){h+=smartPanel()}else if(page===2){
 h+='<form class="sheet panel pad" id="compose"><label>Kanal<select id="channel"><option value="both">Telegram dan WhatsApp</option><option value="tg">Telegram</option><option value="wa">WhatsApp</option></select></label><label>Pesan<textarea maxlength="3000" required placeholder="Tulis pengumuman…"></textarea></label><small>'+(data.demo?'Simulasi saja. Tidak ada pesan yang dikirim keluar.':'Pesan akan masuk ke antrean setelah dikonfirmasi.')+'</small><button class="blue">Pratinjau broadcast</button></form>'
-}else{
-h+='<form class="sheet panel pad" id="weights">'+data.weights.map((w,i)=>'<label>'+['Sisa waktu','Kesulitan','Estimasi pengerjaan','Sisa progres'][i]+' (%)<input type="number" min="0" max="100" required value="'+w+'"></label>').join('')+'<div class="bar"><b id="sum"></b><button class="blue">Simpan bobot</button></div></form>'}
+}
 $('article').innerHTML=h
 if($('#results')){$('.search').value=query;$('select').value=filter;$('.search').oninput=e=>{query=e.target.value;offset=0;rows()};$('select').onchange=e=>{filter=e.target.value;offset=0;rows()};rows()}
 if($('#compose'))$('#compose').onsubmit=async e=>{e.preventDefault();let text=$('textarea').value.trim();if(!text)return toast('Isi pesan terlebih dahulu.');let a=await action({op:'preview',channel:$('#channel').value,text});if(!a)return;confirmBox('Pratinjau broadcast',text,a.tg+' Telegram · '+a.wa+' WhatsApp · Berlaku 5 menit',async ok=>{let r=await action({op:ok?'send':'cancel',code:a.code});if(ok&&r){toast(r.count+' pengiriman masuk antrean');page=3;load()}},a.tg+a.wa===0)}
@@ -117,7 +116,6 @@ for(const button of document.querySelectorAll('#quick button'))button.onclick=as
   if(r)out.textContent=r.quiet?'Jam tenang sedang aktif. Coba lagi nanti.':r.count?r.count+' akun menunggu pemeriksaan. Cek pengiriman di Riwayat.':'Tidak ada akun baru untuk diperiksa. Jeda antarpermintaan 5 menit.'
  }catch(e){out.textContent=e.message}finally{button.disabled=false}
 }
-if($('#weights')){let values=()=>Array.from($('#weights').querySelectorAll('input'),x=>Number(x.value));$('#weights').oninput=()=>{let total=values().reduce((a,b)=>a+b);$('#sum').textContent='Total '+total+' / 100%';$('#weights button').disabled=total!==100};$('#weights').oninput();$('#weights').onsubmit=async e=>{e.preventDefault();if(await action({op:'weights',weights:values()})){toast('Bobot disimpan');load()}}}
 }
 function rows(){
 let list=(page===1?data.users:data.logs).filter(x=>id(x.u||x.id).includes(query.toUpperCase())&&(!filter||String(page===1?x.paused:x.state)===filter))

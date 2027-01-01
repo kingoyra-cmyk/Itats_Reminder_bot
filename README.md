@@ -56,7 +56,7 @@ Hosting gratis dan kapasitas riil belum diverifikasi.
 - Telegram pribadi /start lalu /hubungkanwa atau /wa. Kirim /taut KODE ke nomor WA bot.
   Kembalikan /konfirmasiwa KODE ke Telegram asal dalam lima menit.
 - /cek dan /presensi memakai hasil sinkronisasi terakhir. /tugas dan /prioritas mengurutkan
-  tugas dengan Sugeno v2. /nilai ID 8 4 20 berarti kesulitan 8, estimasi 4 jam, progres 20%.
+  tugas dari tenggat terdekat. Prioritas dihitung dari sisa waktu. Low di atas 72 jam, Medium 24–72 jam, High mulai 1 hingga kurang dari 24 jam, Mendesak di bawah 1 jam. Catatan /nilai tidak memengaruhi urutan. /nilai ID 8 4 20 berarti kesulitan 8, estimasi 4 jam, progres 20%.
 - /ikut untuk pengumuman. /stop untuk keluar dari pengumuman. STOP di WA atau /putuswa
   untuk putus tautan. /pause dan /resume untuk pengingat pribadi.
 - Admin Telegram memakai /broadcast, /broadcastwa atau /broadcasttg dengan teks.

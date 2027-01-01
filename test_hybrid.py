@@ -91,9 +91,8 @@ class Hybrid(unittest.TestCase):
         self.assertIn("Detail belum terbaca",reply)
         def check(msg):
             return self.wa(op="command",addr="55123@lid",text=msg,id=secrets.token_hex(8))["reply"]
-        self.assertIn("Ringan* (38/100)",check("/cek"))
-        self.assertIn("Tinggi* (75/100)",check("/cek 6"))
-        self.assertIn("Masukkan",check("/cek -1"))
+        self.assertIn("Detail belum terbaca",check("/cek"))
+        self.assertNotIn("/100",check("/cek 6"))
         self.main_request(**args,empty=True)
         self.assertEqual(self.bot.q("SELECT count(*) FROM queue WHERE state='ready'").fetchone()[0],0)
 
@@ -138,7 +137,7 @@ class Hybrid(unittest.TestCase):
         self.assertIn("&lt;Admin&gt;",welcome)
         self.assertNotIn("\\n",welcome)
         self.assertEqual([line.split()[1] for line in welcome.splitlines() if line.startswith("• /")],
-                         "/cek /status /pause /resume /hubungkan /hubungkanwa /putuswa /logout /cek /prioritas /fuzzy".split())
+                         "/cek /status /pause /resume /hubungkan /hubungkanwa /putuswa /logout /prioritas".split())
         self.assertIn("/ikut",welcome)
         self.assertIn("/stop",welcome)
         code=self.main_cmd("/hubungkanwa").split()[-1]
@@ -273,13 +272,13 @@ class Hybrid(unittest.TestCase):
         self.assertIn("STATUS CLASSROOM ITATS HARI INI",check)
         self.assertIn("WIB",check)
         self.assertNotIn("Semua beres",check)
-        self.assertIn("90/100",self.telegram("/fuzzy 5 6"))
+        self.assertNotIn("/100",self.telegram("/fuzzy 5 6"))
         self.assertIn("STATUS PENGINGAT",self.telegram("/status"))
         self.bot.connect(1,{"session_cookie":"dummy"})
         self.bot.apply_snapshot(1,dict(tasks=[dict(id="a",name="<SQL> & PHP",due=time.time()+3600)],attendance=[]),time.time())
         result=self.telegram("/cek 6")
         self.assertIn("&lt;SQL&gt; &amp; PHP",result)
-        self.assertIn("Urgensi tugas",result)
+        self.assertNotIn("/100",result)
 
     def test_auth(self):
         for url in ("telegram","wa","monitor"):

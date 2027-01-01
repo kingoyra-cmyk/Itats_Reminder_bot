@@ -9,16 +9,9 @@ class Tests(unittest.TestCase):
     def test_labels(self):
         self.assertEqual([r[1]["label"] for r in bot.ranked(self.s,0)], [2,1,0])
 
-    def test_rules(self):
-        for i,h in enumerate([168,72,12]):
-            for j,n in enumerate([1,5,10]):
-                for k,d in enumerate([1,5,10]):
-                    score,_,rules = bot.infer(h,n,d)
-                    self.assertEqual(score,25*i+10*j+10*k+10)
-                    self.assertEqual(len(rules),1)
-
-    def test_weighted(self):
-        self.assertEqual(bot.infer(8,3,26/3)[0],75.71)
+    def test_deadlines(self):
+        self.assertEqual(bot.ranked(self.s,7.5*3600)[0][1]["label"],3)
+        self.assertEqual(len(bot.ranked(self.s,8*3600)),2)
 
     def test_survey(self):
         other = bot.seed(0)

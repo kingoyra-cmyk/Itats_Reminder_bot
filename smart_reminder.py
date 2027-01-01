@@ -1,5 +1,6 @@
 """Schedule reminders from fresh, recipient-scoped snapshots. All local times are WIB."""
 import hashlib
+from alpha.v2.priority import label as deadline_label
 import json
 import math
 import re
@@ -67,8 +68,10 @@ def message(kind, name, title, due, now, reason, count=False):
         days, hours = divmod(hours, 24)
         left = " ".join(f"{n} {unit}" for n, unit in [(days,"hari"),(hours,"jam"),(rest,"menit")] if n)
         lines += ["⏰ Batas " + datetime.fromtimestamp(due, WIB).strftime("%d-%m-%Y, %H.%M WIB"), "⏳ Sisa " + left]
-        if minutes <= (60 if kind == "a" else 180):
-            lines.append("⚠️ Segera isi presensi!" if kind == "a" else "🔴 Prioritas tinggi")
+        if kind == "t":
+            lines.append("Prioritas " + deadline_label((due-now)/3600))
+        elif minutes <= 60:
+            lines.append("Segera isi presensi!")
     return "\n".join(lines + ["", "🔗 " + link])
 
 

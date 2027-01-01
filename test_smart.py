@@ -88,6 +88,11 @@ class Cases(unittest.TestCase):
             self.assertEqual(self.client.post("/login",json={"password":self.env["ADMIN_PASSWORD"]},headers=headers).status_code,200)
             return self.client.post("/api/action",json=dict(op="remind",kind=kind,target=target),headers=headers)
 
+    def test_deadline_notice(self):
+        for seconds, expected in [(3599,"Mendesak"),(3600,"High"),(86400,"Medium"),(259201,"Low")]:
+            self.assertIn("Prioritas "+expected,sr.message("t","Nia","Tugas",100+seconds,100,"new"))
+        self.assertNotIn("Prioritas",sr.message("t","Nia","Tugas",None,100,"new"))
+
     def test_manual_fresh_and_once(self):
         self.start()
         self.pending(720)
