@@ -10,7 +10,7 @@ python3 - <<'PY'
 from pathlib import Path
 base=Path('android/app/src/main')
 p=base/'AndroidManifest.xml'
-s=p.read_text().replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    <application android:allowBackup="false" android:usesCleartextTraffic="false"').replace('android:label="itats_admin"','android:label="ITATS Admin"')
+s=p.read_text().replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    <application android:allowBackup="false" android:usesCleartextTraffic="false"').replace('android:label="itats_admin"','android:label="ITATS Reminder"')
 p.write_text(s)
 p=next(base.rglob('MainActivity.kt'))
 p.write_text("""package id.team.itats_admin
@@ -41,4 +41,5 @@ tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort
 "$tools/apksigner" verify "$apk"
 "$tools/aapt" dump badging "$apk" > /tmp/itats-badging.txt
 grep "^package: name='id.team.itats_admin'" /tmp/itats-badging.txt
+grep -F "application-label:'ITATS Reminder'" /tmp/itats-badging.txt
 cp build/app/outputs/flutter-apk/app-release.apk "$OLDPWD/ITATS-Admin.apk"
