@@ -64,7 +64,10 @@ def create_app(path, demo=False, password="", connect=None):
 
     @app.get("/api/state")
     def state():
-        q=db().execute
+        snapshot = getattr(db(), "dashboard_snapshot", None)
+        return snapshot(read_state) if snapshot else read_state(db().execute)
+
+    def read_state(q):
         users=[dict(r) for r in q("""SELECT id, tg IS NOT NULL AS telegram,wa IS NOT NULL AS whatsapp,
             session IS NOT NULL AS linked,paused,consent FROM users ORDER BY id DESC""")]
         if app.config.get("LOCAL_CLASSROOM"):
@@ -78,7 +81,9 @@ def create_app(path, demo=False, password="", connect=None):
             FROM queue ORDER BY id DESC LIMIT 300""")]
         counts=dict(q("SELECT state,count(*) FROM queue GROUP BY state"))
         runtime=dict(q("SELECT name,value FROM admin_config WHERE name IN ('pulse','wa','tg')"))
+        age=max(0,int(time.time()-float(runtime["pulse"]))) if runtime.get("pulse") else None
         return jsonify(demo=demo,users=users,logs=logs,counts=counts,smart=smart.settings(q),
+            pulse_age=age, active_users=sum(not u["paused"] for u in users),
             worker=demo or time.time()-float(runtime.get("pulse",0))<90,
             wa=runtime.get("wa")=="1",tg=demo or time.time()-float(runtime.get("tg",0))<90)
 

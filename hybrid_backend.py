@@ -39,19 +39,34 @@ def connect_pg():
             self.stack=[]
             self.mirror_sync=False
         def __enter__(self):
-            tx=self.conn.transaction()
-            tx.__enter__()
-            self.stack.append(tx)
-            if len(self.stack)==1:
+            # Retry only lock acquisition, never replay application writes.
+            for attempt in range(2):
+                tx=self.conn.transaction()
+                tx.__enter__()
+                try:
+                    if not self.stack:
+                        self.conn.execute("SET LOCAL search_path TO itats_v2")
+                        self.conn.execute("SET LOCAL lock_timeout TO '5s'")
+                        if self.mirror_sync:
+                            self.conn.execute("SELECT pg_advisory_xact_lock_shared(23981012)")
+                        else:
+                            self.conn.execute("SELECT pg_advisory_xact_lock(23981012)")
+                except BaseException as exc:
+                    tx.__exit__(*sys.exc_info())
+                    if attempt or not self.mirror_sync or not isinstance(exc, psycopg.errors.LockNotAvailable):
+                        raise
+                    time.sleep(0.1 + secrets.randbelow(200)/1000)
+                    continue
+                self.stack.append(tx)
+                return self
+
+        def dashboard_snapshot(self, read):
+            with self.conn.transaction():
+                self.conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                 self.conn.execute("SET LOCAL search_path TO itats_v2")
-                self.conn.execute("SET LOCAL lock_timeout TO '5s'")
-                # Mirrors can run concurrently for different users. All other
-                # transactions retain the original exclusive coordination lock.
-                if self.mirror_sync:
-                    self.conn.execute("SELECT pg_advisory_xact_lock_shared(23981012)")
-                else:
-                    self.conn.execute("SELECT pg_advisory_xact_lock(23981012)")
-            return self
+                self.conn.execute("SET LOCAL statement_timeout TO '5s'")
+                return read(self.conn.execute)
+
         def __exit__(self,*exc):
             return self.stack.pop().__exit__(*exc)
         def execute(self,sql,params=()):
@@ -441,8 +456,10 @@ def make_app(connect=connect_pg, config=None):
                 AND (q.event NOT LIKE 'bc:%' OR u.consent=1)
                 AND (q.task IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.u=q.u AND t.k=q.task AND t.done=0 AND t.due>?))
                 ORDER BY CASE WHEN q.event LIKE 'sr:a:%' THEN 0 ELSE 1 END,q.id LIMIT ?""",(ch,now,now,limit)).fetchall()
-            for i,_,_,_ in rows:
-                db.execute("UPDATE queue SET tries=tries+1,at=? WHERE id=?",(now+120,i))
+            if rows:
+                ids = [row[0] for row in rows]
+                marks = ",".join("?" for _ in ids)
+                db.execute(f"UPDATE queue SET tries=tries+1,at=? WHERE id IN ({marks})",(now+120,*ids))
         return [dict(id=i,addr=a,text=t,attempt=n+1) for i,a,t,n in rows]
 
     def ack(db,ch,msg):

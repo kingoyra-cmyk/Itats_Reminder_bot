@@ -29,8 +29,12 @@ def scan(state):
             check_account(user, state, today, shared if user["chat_id"]==bot.ADMIN_CHAT_ID else [])
         except Exception:
             print("Pengecekan satu akun gagal.")
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        list(pool.map(check, users))
+    # Rotate the first account and limit concurrent Classroom requests.
+    if users:
+        first = int(time.time() // 60) % len(users)
+        users = users[first:] + users[:first]
+        with ThreadPoolExecutor(max_workers=min(4, len(users))) as pool:
+            list(pool.map(check, users))
 
 
 def deliver_alert(old, targets, text, event):
