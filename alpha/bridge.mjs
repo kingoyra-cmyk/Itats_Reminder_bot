@@ -17,6 +17,9 @@ function connect(){
   current.ev.on('creds.update',saveCreds);
   current.ev.on('connection.update',({connection,qr,lastDisconnect})=>{
     if(current!==socket)return;
+    // Health signal only. QR contents stay on the host.
+    if(qr || (connection==='close' && lastDisconnect?.error?.output?.statusCode===DisconnectReason.loggedOut))
+      emit({needsPairing:true});
     if(qr)qrcode.generate(qr,{small:true},s=>console.error(s));
     if(connection==='open'){ready=true;emit({ready:true});}
     if(connection==='close'){

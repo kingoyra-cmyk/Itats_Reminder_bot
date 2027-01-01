@@ -102,6 +102,22 @@ def create_app(path, demo=False, password="", connect=None):
                     abort(404)
                 if paused:
                     q("UPDATE queue SET state='cancel' WHERE u=? AND state='ready'",(uid,))
+            elif op=="remind":
+                kind=a.get("kind")
+                target=a.get("target")
+                if kind not in ("a","t") or not (target=="all" or (type(target) is int and target>0)):
+                    abort(400)
+                if smart.quiet(smart.settings(q),now):
+                    return jsonify(quiet=True,count=0)
+                n=0
+                for uid, in q("SELECT id FROM users WHERE paused=0 AND (tg IS NOT NULL OR wa IS NOT NULL)").fetchall():
+                    if target!="all" and uid!=target:
+                        continue
+                    key=f"manual:{kind}:{uid}"
+                    n+=q("""INSERT INTO admin_config(name,value) VALUES(?,?)
+                            ON CONFLICT(name) DO UPDATE SET value=excluded.value
+                            WHERE ABS(CAST(admin_config.value AS BIGINT)) <= ?""",(key,str(now),now-300)).rowcount
+                return jsonify(count=n)
             elif op=="smart":
                 cfg=a.get("settings")
                 if not smart.valid(cfg):

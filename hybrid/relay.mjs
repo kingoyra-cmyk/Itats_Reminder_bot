@@ -8,7 +8,7 @@ const endpoint=new URL('/hooks/wa',process.env.V2_URL);
 const token=process.env.WA_RELAY_SECRET;
 if(endpoint.protocol!=='https:' || !token || token.length<32) throw Error('Periksa V2_URL dan WA_RELAY_SECRET');
 const bridge=spawn(process.execPath,['bridge.mjs'],{stdio:['pipe','pipe','inherit'],windowsHide:true});
-let ready=false;
+let ready=false, needsPairing=false;
 const pending=new Map();
 bridge.on('exit',()=>process.exit(1));
 async function api(payload){
@@ -31,6 +31,8 @@ let chain=Promise.resolve();
 lines.on('line',line=>{
   let m;
   try {m=JSON.parse(line)}catch{return}
+  if(m.needsPairing===true){needsPairing=true;ready=false}
+  if(m.ready===true)needsPairing=false;
   if('ready' in m){ready=m.ready;console.log(ready?'WA terhubung':'WA terputus');return}
   if(m.ack){pending.get(m.ack)?.(m.ok);return}
   if(m.addr&&m.text&&m.id)chain=chain.then(async()=>{
@@ -56,7 +58,7 @@ void schedule();
 let failures=0;
 while(true){
   try{
-    const {items}=await api({op:'pull',ready,separateTick:true});
+    const {items}=await api({op:'pull',ready,separateTick:true,relayVersion:2,needsPairing});
     if(items.length){
       const results=[];
       for(const {id,addr,text,attempt} of items)results.push({id,attempt,ok:await send(addr,text)});

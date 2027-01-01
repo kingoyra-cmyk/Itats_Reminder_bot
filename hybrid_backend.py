@@ -665,6 +665,41 @@ def make_app(connect=connect_pg, config=None):
             app.logger.warning("Monitor unavailable")
         Bot(db,env["REMINDER_KEY"].encode(),env["ADMIN_TG"]).poll(fetch,now,batch=4)
 
+    def wa_health(db,data):
+        # Legacy relays report only ready. A disconnect alone does not prove logout.
+        now=int(time.time())
+        version=data.get("relayVersion",1)
+        required=2
+        if type(version) is not int or version<1:
+            version=1
+        q=db.execute
+        prev=dict(q("SELECT name,value FROM admin_config WHERE name IN ('wa-down','wa-warning','wa-version-warning')"))
+        down=0 if data.get("ready") is True else int(prev.get("wa-down",0)) or now
+        if str(down)!=prev.get("wa-down"):
+            pulse(db,"wa-down",down)
+        def notify(key,flag,body):
+            if not flag:
+                if key in prev:
+                    q("DELETE FROM admin_config WHERE name=?",(key,))
+                return
+            if prev.get(key)==flag:
+                return
+            admin=q("SELECT id,tg FROM users WHERE tg=?",(str(env.get("ADMIN_TG","")),)).fetchone()
+            if not admin:
+                return
+            if q("""INSERT INTO admin_config(name,value) VALUES(?,?) ON CONFLICT(name)
+                    DO UPDATE SET value=excluded.value WHERE admin_config.value<>excluded.value""",(key,flag)).rowcount:
+                q("INSERT INTO queue(u,event,ch,addr,body) VALUES(?,?,?,?,?)",
+                  (admin[0],"health:"+secrets.token_hex(12),"tg",admin[1],body))
+        notify("wa-version-warning",str(required) if version<required else "",
+               f"🛠 Pembaruan bot WA tersedia\nVersi relay terdeteksi {version}, versi yang dibutuhkan {required}. "
+               "Perbarui relay.mjs dan bridge.mjs di Bot Hosting agar status taut ulang bisa terdeteksi.")
+        pairing=down and data.get("needsPairing") is True
+        flag="pair" if pairing else "offline" if down and now-down>=180 else ""
+        notify("wa-warning",flag,
+               "🔐 WhatsApp perlu ditautkan ulang. Buka konsol Bot Hosting dan tautkan lewat Perangkat tertaut di HP. Jangan bagikan QR atau kode."
+               if pairing else "⚠️ WhatsApp terputus lebih dari 3 menit. Periksa koneksi dan konsol Bot Hosting. Tautkan ulang hanya jika diminta.")
+
     @app.post("/hooks/wa")
     def wa():
         guard("WA_RELAY_SECRET")
@@ -691,6 +726,8 @@ def make_app(connect=connect_pg, config=None):
             if data.get("op")!="pull":
                 abort(400)
             with db:
+                if data.get("separateTick") is True or "relayVersion" in data:
+                    wa_health(db,data)
                 pulse(db,"pulse",time.time())
                 pulse(db,"wa",int(data.get("ready") is True))
                 pending=db.execute("SELECT 1 FROM queue WHERE ch='tg' AND state='ready' AND at<=? LIMIT 1",

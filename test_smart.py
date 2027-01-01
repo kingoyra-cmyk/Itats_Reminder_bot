@@ -82,6 +82,53 @@ class Cases(unittest.TestCase):
         self.assertEqual(res.json["smart_handled"],[])
         self.assertEqual(self.bot.q("SELECT name FROM tasks").fetchone()[0],"Shared task")
 
+    def request_manual(self,kind,minutes=1,target="all"):
+        with patch("admin_panel.time.time",return_value=self.base+60*minutes):
+            headers={"X-Admin":"1"}
+            self.assertEqual(self.client.post("/login",json={"password":self.env["ADMIN_PASSWORD"]},headers=headers).status_code,200)
+            return self.client.post("/api/action",json=dict(op="remind",kind=kind,target=target),headers=headers)
+
+    def test_manual_fresh_and_once(self):
+        self.start()
+        self.pending(720)
+        self.check_once(0,"PBO")
+        self.assertEqual(self.request_manual("a",target=999).json["count"],0)
+        self.assertEqual(self.request_manual("a").json["count"],1)
+        self.assertEqual(self.request_manual("a").json["count"],0)
+        self.check_once(2,"PBO")
+        self.assertEqual(self.request_manual("a",8).json["count"],1)
+        self.snap["attendance"][0]["sudah_hadir"]=True
+        self.assertFalse(self.sync(9))
+
+    def test_manual_tasks_quiet_and_expiry(self):
+        self.start()
+        self.snap["tasks"]=[dict(id="d"*12,name="Basis Data",due=self.base+8*86400,submitted=False)]
+        self.payload["empty"]=False
+        self.check_once(0,"Basis Data")
+        self.assertEqual(self.request_manual("x").status_code,400)
+        self.assertEqual(self.request_manual("t").json["count"],1)
+        self.check_once(2,"Basis Data")
+        self.request_manual("t",8)
+        self.assertFalse(self.sync(24))
+        self.assertTrue(self.request_manual("t",900).json["quiet"])
+
+    def test_health_admin_only(self):
+        self.start()
+        self.main_cmd("/start",uid=234)
+        def report(**kw):
+            self.wa(op="pull",separateTick=True,**kw)
+            return self.bot.q("SELECT addr,body FROM queue WHERE event LIKE 'health:%' ORDER BY id").fetchall()
+        self.assertEqual(len(report(ready=True)),1)
+        self.assertEqual(len(report(ready=True)),1)
+        self.assertEqual(len(report(ready=False,relayVersion=2)),1)
+        for _ in range(2):
+            rows=report(ready=False,relayVersion=2,needsPairing=True)
+            self.assertEqual(len(rows),2)
+            self.assertEqual({r[0] for r in rows},{"123"})
+            self.assertIn("ditautkan ulang",rows[-1][1])
+        report(ready=True,relayVersion=2)
+        self.assertEqual(len(report(ready=False,relayVersion=2,needsPairing=True)),3)
+
     def check_once(self, minutes, phrase):
         item,=self.sync(minutes)
         self.assertIn(phrase,item["text"])

@@ -85,6 +85,15 @@ def schedule(bot, uid, snap, now, name="", count=None, known=(), known_count=0, 
     if not targets:
         return
     def evaluate(kind, entries):
+        # Consume only when this account has a fresh snapshot of this kind.
+        request_key=f"manual:{kind}:{uid}"
+        row=q("SELECT value FROM admin_config WHERE name=?",(request_key,)).fetchone()
+        manual=False
+        if row and int(row[0])>0:
+            stamp=int(row[0])
+            claimed=q("UPDATE admin_config SET value=? WHERE name=? AND value=?",
+                      (str(-stamp),request_key,str(stamp))).rowcount
+            manual=bool(claimed and 0<=now-stamp<900 and not quiet(cfg,now))
         prefix = "sr:" + kind + ":"
         updated = {}
         for ident, title, due, task_id in entries:
@@ -105,12 +114,16 @@ def schedule(bot, uid, snap, now, name="", count=None, known=(), known_count=0, 
                 rec.pop("event", None)
             if ident == "count" and prev and count > old.get("count", 0):
                 rec.update(last=None, reason="new", n=0, ref=tag + ":" + str(int(now*1000)))
-            if stage is None and not saved and ((kind=="a" and ident in known) or
+            if not manual and stage is None and not saved and ((kind=="a" and ident in known) or
                               (kind=="t" and known_count and known_count==count)):
                 rec.update(last=now, stage=stage, n=1)
                 continue
             fresh = rec["last"] is None
-            if not fresh:
+            if manual and rec.get("event") and q(
+                "SELECT 1 FROM queue WHERE u=? AND event=? AND state='ready'",(uid,rec["event"])
+            ).fetchone():
+                continue
+            if not fresh and not manual:
                 if not cfg["enabled"]:
                     continue
                 interval = cfg["tasks"]*60 if kind == "t" else cfg["first"] if rec["n"] == 1 else cfg["repeat"]
@@ -122,7 +135,7 @@ def schedule(bot, uid, snap, now, name="", count=None, known=(), known_count=0, 
             if quiet(cfg, now) and (left is None or left > 60):
                 continue
             text = message(kind, name, title, due, now, rec["reason"] if fresh else "repeat", ident=="count")
-            rec.update(last=now, stage=stage, n=rec["n"]+1)
+            rec.update(last=now, stage=stage, n=rec["n"]+1, manual=manual)
             rec["event"] = rec["ref"] + ":" + str(rec["n"])
             for u, channel, addr in targets:
                 if combined_wa and channel == "wa":
@@ -166,6 +179,9 @@ def schedule(bot, uid, snap, now, name="", count=None, known=(), known_count=0, 
 
 def urgent_window(q, now):
     """Use minute checks outside class hours only near known deadlines."""
+    for row in q("SELECT value FROM admin_config WHERE name LIKE 'manual:%'"):
+        if 0 <= now-int(row[0]) < 900:
+            return True
     for row in q("SELECT value FROM admin_config WHERE name LIKE 'smart:%'"):
         for key, rec in json.loads(row[0]).items():
             if key.startswith("sr:") and rec["due"] and 0 < rec["due"]-now <= 4500:
@@ -185,7 +201,7 @@ def prune(q, channel, now):
         state=json.loads(raw or "{}")
         rec=state.get(event.rsplit(":",2)[0],{})
         due=rec.get("due")
-        if rec.get("event")!=event or (due and due<=now) or (not cfg["enabled"] and rec.get("n",0)>1):
+        if rec.get("event")!=event or (due and due<=now) or (not cfg["enabled"] and not rec.get("manual") and rec.get("n",0)>1):
             q("UPDATE queue SET state='cancel' WHERE id=?",(i,))
         elif quiet(cfg,now) and (not due or due-now>3600):
             q("UPDATE queue SET at=? WHERE id=?",(now+60,i))
