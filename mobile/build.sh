@@ -10,7 +10,7 @@ python3 - <<'PY'
 from pathlib import Path
 base=Path('android/app/src/main')
 p=base/'AndroidManifest.xml'
-s=p.read_text().replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    <application android:allowBackup="false" android:usesCleartextTraffic="false"').replace('android:label="itats_admin"','android:label="ITATS Reminder"')
+s=p.read_text().replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    <application android:allowBackup="false" android:usesCleartextTraffic="false"').replace('android:label="itats_admin"','android:label="ITATS Reminder Admin"')
 p.write_text(s)
 p=next(base.rglob('MainActivity.kt'))
 p.write_text("""package id.team.itats_admin
@@ -35,11 +35,17 @@ d.mkdir(exist_ok=True)
 </vector>""")
 PY
 dart analyze lib --no-fatal-warnings
-flutter build apk --release --build-name=1.0.1 --build-number="${GITHUB_RUN_NUMBER:-1}"
+flutter build apk --release --build-name=1.0.2 --build-number="${GITHUB_RUN_NUMBER:-1}"
 apk=build/app/outputs/flutter-apk/app-release.apk
 tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
 "$tools/apksigner" verify "$apk"
 "$tools/aapt" dump badging "$apk" > /tmp/itats-badging.txt
 grep "^package: name='id.team.itats_admin'" /tmp/itats-badging.txt
-grep -F "application-label:'ITATS Reminder'" /tmp/itats-badging.txt
-cp build/app/outputs/flutter-apk/app-release.apk "$OLDPWD/ITATS-Admin.apk"
+grep -F "application-label:'ITATS Reminder Admin'" /tmp/itats-badging.txt
+cp "$apk" "$OLDPWD/ITATS-Reminder-Admin-universal.apk"
+flutter build apk --release --target-platform android-arm64 --build-name=1.0.2 --build-number="${GITHUB_RUN_NUMBER:-1}"
+"$tools/apksigner" verify "$apk"
+"$tools/aapt" dump badging "$apk" > /tmp/itats-arm.txt
+grep -F "application-label:'ITATS Reminder Admin'" /tmp/itats-arm.txt
+grep -F "native-code: 'arm64-v8a'" /tmp/itats-arm.txt
+cp "$apk" "$OLDPWD/ITATS-Reminder-Admin-arm64.apk"

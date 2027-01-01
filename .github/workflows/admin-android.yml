@@ -22,7 +22,13 @@ jobs:
         run: bash mobile/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: ITATS-Admin
-          path: mobile/ITATS-Admin.apk
+          name: ITATS-Reminder-Admin-arm64
+          path: mobile/ITATS-Reminder-Admin-arm64.apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ITATS-Reminder-Admin-universal
+          path: mobile/ITATS-Reminder-Admin-universal.apk
           if-no-files-found: error
           retention-days: 7

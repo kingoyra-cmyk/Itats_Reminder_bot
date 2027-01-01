@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/material.dart';
@@ -26,6 +27,27 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
   bool locked=true, busy=false, failed=false, logged=false, loading=false;
   late ThemeMode mode;
   int page=0;
+  Timer? deadline;
+  void watch(WebViewController w){
+    deadline?.cancel();
+    deadline=Timer(const Duration(seconds:25),(){
+      if(mounted && web==w && loading){
+        setState((){failed=true;loading=false;logged=false;});
+      }
+    });
+  }
+  Future<void> refresh() async {
+    if(loading || locked)return;
+    final w=web;
+    try{
+      if(w==null || failed){await start();return;}
+      setState((){loading=true;logged=false;page=0;});
+      watch(w);
+      await w.reload();
+    }catch(_){
+      if(mounted)setState((){loading=false;failed=true;});
+    }
+  }
   static const tabs=[0,1,2,3,5];
 
   @override
@@ -36,6 +58,7 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
   }
   @override
   void dispose(){
+    deadline?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -54,9 +77,9 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
       setState(()=>locked=false);
       if(web==null)await start();
     } on PlatformException {
-      if(mounted)setState(()=>failed=true);
+      if(mounted)setState((){failed=true;loading=false;});
     } catch(_){
-      if(mounted)setState(()=>failed=true);
+      if(mounted)setState((){failed=true;loading=false;});
     } finally {
       if(mounted)setState(()=>busy=false);
     }
@@ -65,6 +88,7 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
     setState((){loading=true;failed=false;logged=false;page=0;});
     final w=WebViewController();
     web=w;
+    watch(w);
     await w.setBackgroundColor(dark?night:const Color(0xfff5f7fb));
     await w.setJavaScriptMode(JavaScriptMode.unrestricted);
     await w.setNavigationDelegate(NavigationDelegate(
@@ -73,12 +97,17 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
         return uri!=null && uri.scheme=='https' && uri.host==home.host && uri.port==443 && uri.userInfo.isEmpty && uri.path=='/'
           ? NavigationDecision.navigate:NavigationDecision.prevent;
       },
-      onPageStarted:(_){if(mounted && web==w)setState((){loading=true;logged=false;});},
+      onPageStarted:(_){if(mounted && web==w && !failed){watch(w);setState((){loading=true;logged=false;});}},
       onWebResourceError:(e){if(mounted && web==w && e.isForMainFrame==true)setState((){failed=true;loading=false;});},
       onPageFinished:(_) async {
         if(!mounted || web!=w)return;
-        await style();
+        if(failed)return;
+        try {await style();} catch (_) {
+          if(mounted && web==w)setState((){failed=true;loading=false;});
+          return;
+        }
         if(!mounted || web!=w)return;
+        deadline?.cancel();
         setState(()=>loading=false);
         await w.runJavaScript("""
           (()=>{const app=document.querySelector('#app');
@@ -89,7 +118,7 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
       },
     ));
     await w.addJavaScriptChannel('PanelState', onMessageReceived:(m){
-      if(mounted && web==w)setState((){logged=m.message=='open';page=0;});
+      if(mounted && web==w && logged!=(m.message=='open'))setState((){logged=m.message=='open';page=0;});
     });
     if(mounted)setState((){});
     await w.loadRequest(home);
@@ -170,7 +199,7 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
   ''';
   @override
   Widget build(BuildContext context){
-    return MaterialApp(debugShowCheckedModeBanner:false,themeMode:mode,
+    return MaterialApp(title:'ITATS Reminder Admin',debugShowCheckedModeBanner:false,themeMode:mode,
       theme:ThemeData(colorSchemeSeed:const Color(0xff1260de)),
       darkTheme:ThemeData(
         colorScheme:ColorScheme.fromSeed(seedColor:const Color(0xff80bdff),brightness:Brightness.dark).copyWith(
@@ -180,9 +209,9 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
         navigationBarTheme:const NavigationBarThemeData(backgroundColor:surface,indicatorColor:Color(0xff193c61),surfaceTintColor:Colors.transparent),
       ),
       home:Builder(builder:(ctx)=>Scaffold(
-        appBar:locked?null:AppBar(title:const Text('ITATS Reminder',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
+        appBar:locked?null:AppBar(title:const FittedBox(fit:BoxFit.scaleDown,child:Text('ITATS Reminder Admin',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold))),
           actions:[
-            IconButton(tooltip:'Muat ulang',icon:const Icon(Icons.refresh),onPressed:start),
+            IconButton(tooltip:'Muat ulang',icon:const Icon(Icons.refresh),onPressed:loading?null:refresh),
             PopupMenuButton<ThemeMode>(
               tooltip:'Tema',initialValue:mode,onSelected:choose,
               icon:Icon(mode==ThemeMode.system?Icons.brightness_auto_outlined:dark?Icons.dark_mode_outlined:Icons.light_mode_outlined),
@@ -203,7 +232,7 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
             FilledButton.icon(onPressed:busy?null:unlock,icon:const Icon(Icons.fingerprint),label:const Text('Buka dashboard')),
             const SizedBox(height:16),
             Text(failed?'Periksa kunci layar dan koneksi, lalu coba lagi.':'Gunakan sidik jari atau PIN perangkat.',textAlign:TextAlign.center,style:const TextStyle(color:Color(0xffc5d5ec)))
-          ])))):failed?Center(child:FilledButton(onPressed:start,child:const Text('Coba hubungkan kembali'))):
+          ])))):failed?Center(child:FilledButton(onPressed:refresh,child:const Text('Muat ulang dashboard'))):
           Stack(children:[if(web!=null)WebViewWidget(key:ObjectKey(web),controller:web!),if(loading)Positioned.fill(child:ColoredBox(color:dark?night:const Color(0xfff5f7fb),child:const Center(child:CircularProgressIndicator())))])),
         bottomNavigationBar:!logged||locked||failed?null:NavigationBar(selectedIndex:page,onDestinationSelected:(i){
           setState(()=>page=i);web?.runJavaScript('go('+tabs[i].toString()+')');
