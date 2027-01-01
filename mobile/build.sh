@@ -5,7 +5,7 @@ stage="$(mktemp -d)"
 flutter create --platforms=android --org id.team --project-name itats_admin --no-pub "$stage/itats_admin"
 cp main.dart "$stage/itats_admin/lib/main.dart"
 cd "$stage/itats_admin"
-flutter pub add 'webview_flutter:^4.10.0' 'local_auth:^3.0.0'
+flutter pub add 'webview_flutter:^4.10.0' 'local_auth:^3.0.0' 'shared_preferences:^2.5.3'
 python3 - <<'PY'
 from pathlib import Path
 base=Path('android/app/src/main')
@@ -14,16 +14,9 @@ s=p.read_text().replace('<application','<uses-permission android:name="android.p
 p.write_text(s)
 p=next(base.rglob('MainActivity.kt'))
 p.write_text("""package id.team.itats_admin
-import android.os.Bundle
-import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 
-class MainActivity: FlutterFragmentActivity() {
-  override fun onCreate(state: Bundle?) {
-    super.onCreate(state)
-    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-  }
-}
+class MainActivity: FlutterFragmentActivity()
 """)
 for p in base.glob('res/values*/styles.xml'):
     import re
@@ -42,7 +35,7 @@ d.mkdir(exist_ok=True)
 </vector>""")
 PY
 dart analyze lib --no-fatal-warnings
-flutter build apk --release --build-number="${GITHUB_RUN_NUMBER:-1}"
+flutter build apk --release --build-name=1.0.1 --build-number="${GITHUB_RUN_NUMBER:-1}"
 apk=build/app/outputs/flutter-apk/app-release.apk
 tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
 "$tools/apksigner" verify "$apk"
