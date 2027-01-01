@@ -1,0 +1,28 @@
+name: ITATS Admin Android
+on:
+  push:
+    branches: [mobile/admin-android]
+    paths: ['mobile/**', '.github/workflows/admin-android.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: mobile
+      - name: Flutter SDK
+        run: |
+          git clone -q --depth 1 --branch stable https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Android preview
+        run: bash mobile/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ITATS-Admin
+          path: mobile/ITATS-Admin.apk
+          if-no-files-found: error
+          retention-days: 7
